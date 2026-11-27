@@ -841,6 +841,46 @@ class TestDbIsolationRules:
 
 
 @dataclass(frozen=True)
+class TestStructureRules:
+    """测试结构护栏规则（`[rules.test_structure]`）。
+
+    口径：测试基类体系（《测试规范》14.4 / 《测试基类体系说明》）的结构判据——
+    用例必须是基类方法、业务资源只在基类、生命周期与驱动各一份、服务用例经中间层派生。
+
+    Attributes:
+        scan_targets: 扫描根清单（相对仓根）。
+        test_prefix: 用例文件名前缀（默认 `test_`）。
+        conftest_name: 配置文件名（用例文件判据里排除它）。
+        case_module: 根系与能力层落点（`asyncSetUp` 全仓唯一处；相对仓根）。
+        case_bases: 允许的根类名（能力层）。
+        capability_bases: 能力层类名（服务用例不得直接继承）。
+        middle_layer: 服务中间层文件（其中的类也算允许的根；相对仓根）。
+        service_roots: 服务侧测试根（相对仓根；其下用例不得直连能力层）。
+        driver_name: 唯一驱动夹具名。
+        driver_file: 驱动夹具落点（相对仓根）。
+        lifecycle_names: 生命周期钩子名（只允许 `case_module` 定义）。
+        fixture_decorators: 夹具装饰器点分名（用例文件内禁止）。
+        test_class_prefix: 用例类名前缀（默认 `Test`）。
+        exclude_parts: 剪枝目录名。
+    """
+
+    scan_targets: tuple[str, ...]
+    case_module: str
+    driver_file: str
+    test_prefix: str = "test_"
+    conftest_name: str = "conftest.py"
+    case_bases: tuple[str, ...] = ("Case", "UnitCase", "DbCase", "ApiCase", "FlowCase")
+    capability_bases: tuple[str, ...] = ("Case", "UnitCase", "DbCase", "ApiCase", "FlowCase")
+    middle_layer: str = ""
+    service_roots: tuple[str, ...] = ()
+    driver_name: str = "case_lifecycle"
+    lifecycle_names: tuple[str, ...] = ("asyncSetUp", "asyncTearDown")
+    fixture_decorators: tuple[str, ...] = ("pytest.fixture", "pytest_asyncio.fixture")
+    test_class_prefix: str = "Test"
+    exclude_parts: tuple[str, ...] = ("__pycache__", ".venv", "node_modules", ".git")
+
+
+@dataclass(frozen=True)
 class MetricsRules:
     """边界度量采集规则（`[rules.metrics]`）。
 
@@ -1004,6 +1044,7 @@ class Config:
     snowflake_ids_rules: SnowflakeIdsRules | None = None
     test_db_isolation_rules: TestDbIsolationRules | None = None
     test_premises_rules: TestPremisesRules | None = None
+    test_structure_rules: TestStructureRules | None = None
     system_fields_rules: SystemFieldsRules | None = None
     prototype_rules: PrototypeRules | None = None
     env_example_rules: EnvExampleRules | None = None
@@ -2082,6 +2123,56 @@ def _parse_test_premises_rules(table: dict[str, Any], where: str) -> TestPremise
     )
 
 
+def _parse_test_structure_rules(table: dict[str, Any], where: str) -> TestStructureRules:
+    """解析 `[rules.test_structure]`。
+
+    Args:
+        table: 子表。
+        where: 位置描述。
+
+    Returns:
+        TestStructureRules: 规则。
+    """
+    _check_keys(
+        table,
+        (
+            "scan_targets",
+            "test_prefix",
+            "conftest_name",
+            "case_module",
+            "case_bases",
+            "capability_bases",
+            "middle_layer",
+            "service_roots",
+            "driver_name",
+            "driver_file",
+            "lifecycle_names",
+            "fixture_decorators",
+            "test_class_prefix",
+            "exclude_parts",
+        ),
+        where,
+    )
+    return TestStructureRules(
+        scan_targets=_strings(table, "scan_targets", where),
+        test_prefix=_string(table, "test_prefix", where, "test_"),
+        conftest_name=_string(table, "conftest_name", where, "conftest.py"),
+        case_module=_string(table, "case_module", where, ""),
+        case_bases=_strings(table, "case_bases", where, ("Case", "UnitCase", "DbCase", "ApiCase", "FlowCase")),
+        capability_bases=_strings(
+            table, "capability_bases", where, ("Case", "UnitCase", "DbCase", "ApiCase", "FlowCase")
+        ),
+        middle_layer=_string(table, "middle_layer", where, ""),
+        service_roots=_strings(table, "service_roots", where, ()),
+        driver_name=_string(table, "driver_name", where, "case_lifecycle"),
+        driver_file=_string(table, "driver_file", where, ""),
+        lifecycle_names=_strings(table, "lifecycle_names", where, ("asyncSetUp", "asyncTearDown")),
+        fixture_decorators=_strings(table, "fixture_decorators", where, ("pytest.fixture", "pytest_asyncio.fixture")),
+        test_class_prefix=_string(table, "test_class_prefix", where, "Test"),
+        exclude_parts=_strings(table, "exclude_parts", where, ("__pycache__", ".venv", "node_modules", ".git")),
+    )
+
+
 def _parse_metrics_rules(table: dict[str, Any], where: str) -> MetricsRules:
     """解析 `[rules.metrics]`。
 
@@ -2262,6 +2353,7 @@ def parse(raw: dict[str, Any], path: Path) -> Config:
     snowflake_ids_rule_set: SnowflakeIdsRules | None = None
     test_db_isolation_rule_set: TestDbIsolationRules | None = None
     test_premises_rule_set: TestPremisesRules | None = None
+    test_structure_rule_set: TestStructureRules | None = None
     system_fields_rule_set: SystemFieldsRules | None = None
     prototype_rule_set: PrototypeRules | None = None
     env_example_rule_set: EnvExampleRules | None = None
@@ -2279,6 +2371,7 @@ def parse(raw: dict[str, Any], path: Path) -> Config:
         "snowflake_ids",
         "test_db_isolation",
         "test_premises",
+        "test_structure",
         "system_fields",
         "prototype",
         "env_example",
@@ -2316,6 +2409,10 @@ def parse(raw: dict[str, Any], path: Path) -> Config:
     if "test_premises" in rules:
         test_premises_rule_set = _parse_test_premises_rules(
             _table(rules, "test_premises", "rules.test_premises"), "rules.test_premises"
+        )
+    if "test_structure" in rules:
+        test_structure_rule_set = _parse_test_structure_rules(
+            _table(rules, "test_structure", "rules.test_structure"), "rules.test_structure"
         )
     if "system_fields" in rules:
         system_fields_rule_set = _parse_system_fields_rules(
@@ -2488,6 +2585,7 @@ def parse(raw: dict[str, Any], path: Path) -> Config:
         snowflake_ids_rules=snowflake_ids_rule_set,
         test_db_isolation_rules=test_db_isolation_rule_set,
         test_premises_rules=test_premises_rule_set,
+        test_structure_rules=test_structure_rule_set,
         system_fields_rules=system_fields_rule_set,
         prototype_rules=prototype_rule_set,
         env_example_rules=env_example_rule_set,
