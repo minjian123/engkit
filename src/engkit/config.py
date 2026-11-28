@@ -806,6 +806,8 @@ class TestDbIsolationRules:
     Attributes:
         scan_targets: 扫描根清单（相对仓根）。
         allow_marker: 白名单 marker 名（如 `own_db`，理由必填）。
+        literal_marker: 「仅豁免连接串字面量」的 marker 名（如 `dialect_literal`，理由必填）——
+            只放行 G1 的**字面量**命中，同作用域内的建引擎 / 建表 / 删除仍照常报错；空串表示关闭。
         db_literal_prefixes: 自建库判定的连接串前缀（字符串常量命中即违规）。
         engine_factories: 引擎构造函数名（测试代码内直接构造即违规）。
         db_file_suffixes: 临时库文件名后缀（`tmp_path / "x.db"` 命中即违规）。
@@ -824,6 +826,7 @@ class TestDbIsolationRules:
 
     scan_targets: tuple[str, ...]
     allow_marker: str = "own_db"
+    literal_marker: str = ""
     db_literal_prefixes: tuple[str, ...] = ("sqlite+aiosqlite:///", "sqlite:///")
     engine_factories: tuple[str, ...] = ("create_async_engine", "create_engine")
     db_file_suffixes: tuple[str, ...] = (".db",)
@@ -2019,6 +2022,7 @@ def _parse_test_db_isolation_rules(table: dict[str, Any], where: str) -> TestDbI
         (
             "scan_targets",
             "allow_marker",
+            "literal_marker",
             "db_literal_prefixes",
             "engine_factories",
             "db_file_suffixes",
@@ -2039,6 +2043,7 @@ def _parse_test_db_isolation_rules(table: dict[str, Any], where: str) -> TestDbI
     return TestDbIsolationRules(
         scan_targets=_strings(table, "scan_targets", where),
         allow_marker=_string(table, "allow_marker", where, "own_db"),
+        literal_marker=_string(table, "literal_marker", where, ""),
         db_literal_prefixes=_strings(table, "db_literal_prefixes", where, ("sqlite+aiosqlite:///", "sqlite:///")),
         engine_factories=_strings(table, "engine_factories", where, ("create_async_engine", "create_engine")),
         db_file_suffixes=_strings(table, "db_file_suffixes", where, (".db",)),

@@ -189,9 +189,10 @@ def test_module_pytestmark_and_base_modules(
     assert test_db_isolation._pytestmark_reason(ast.parse(non_call_element), "own_db") == ""
     assert test_db_isolation._pytestmark_reason(ast.parse(non_str_reason), "own_db") == ""
 
-    # 内存库豁免：字面量形式 / `:memory:` 形式 / 无参引擎构造（非内存库，仍判）
+    # 内存库不再豁免（2026-11-28 业主口径）：`sqlite:///:memory:` 同样判自建库；
+    # `sqlite://` 不含第三斜杠、不命中前缀，只剩「无参引擎构造仍判」那条
     assert test_db_isolation.scan_text("src/tests/test_mem.py", 'X = "sqlite://"\n', rule) == []
-    assert test_db_isolation.scan_text("src/tests/test_mem.py", 'X = "sqlite:///:memory:"\n', rule) == []
+    assert len(test_db_isolation.scan_text("src/tests/test_mem.py", 'X = "sqlite:///:memory:"\n', rule)) == 1
     no_args = "def test_c():\n    e = create_engine()\n"
     assert len(test_db_isolation.scan_text("src/tests/test_noargs.py", no_args, rule)) == 1
     assert len(test_db_isolation.scan_text("src/tests/test_plain.py", plain_mark, rule)) == 1
@@ -413,3 +414,47 @@ def test_delete_with_where_chain_not_flagged(tmp_path: Path) -> None:
     assert rule is not None
     problems = test_db_isolation.scan_text("src/tests/test_purge.py", DELETE_CHAIN, rule)
     assert len([item for item in problems if "delete()" in item]) == 1
+
+
+def test_literal_marker_only_exempts_literal(tmp_path: Path) -> None:
+    """仅字面量标记：放行连接串字面量，同作用域的建引擎 / 建表仍报（窄豁免不发散）。"""
+    rule = config(tmp_path).test_db_isolation_rules
+    assert rule is not None
+    scoped = replace(rule, literal_marker="dialect_literal")
+    literal_only = (
+        "import pytest\n\n"
+        'pytestmark = [pytest.mark.dialect_literal("方言能力：只断言字符串归一，不建库不建连")]\n\n\n'
+        "def test_a():\n"
+        '    url = "sqlite+aiosqlite:///:memory:"\n'
+    )
+    assert test_db_isolation.scan_text("src/tests/test_dialect.py", literal_only, scoped) == []
+    assert test_db_isolation.collect_own_db("src/tests/test_dialect.py", literal_only, scoped) == [
+        "src/tests/test_dialect.py::<module>::[仅字面量] 方言能力：只断言字符串归一，不建库不建连"
+    ]
+    # 开启该机制时，内置判定向量也带「仅字面量」两条
+    assert test_db_isolation.self_test(scoped) == 0
+
+    decorated = (
+        "import pytest\n\n"
+        '@pytest.mark.dialect_literal("方言能力：只断言字符串归一，不建库不建连")\n'
+        "def test_b():\n"
+        '    url = "sqlite:///x.db"\n'
+        "    engine = create_async_engine(url)\n"
+        "    metadata.create_all(engine)\n"
+    )
+    assert [hit.code for hit in test_db_isolation.scan_hits("src/tests/test_dialect.py", decorated, scoped)] == [
+        "G1",
+        "G3",
+    ]
+    assert test_db_isolation.collect_own_db("src/tests/test_dialect.py", decorated, scoped) == [
+        "src/tests/test_dialect.py::test_b::[仅字面量] 方言能力：只断言字符串归一，不建库不建连"
+    ]
+
+    # 未打标记 / 该机制关闭（标记名为空串）时字面量照报
+    plain = "def test_c():\n    url = 'sqlite:///x.db'\n"
+    assert len(test_db_isolation.scan_text("src/tests/test_dialect.py", plain, scoped)) == 1
+    assert len(test_db_isolation.scan_text("src/tests/test_dialect.py", literal_only, rule)) == 1
+
+    # 白名单关闭（业主口径「严禁自建库」）+ 仅字面量标记也关闭：内置向量随配置自洽
+    closed = replace(rule, allow_marker="", literal_marker="")
+    assert test_db_isolation.self_test(closed) == 0

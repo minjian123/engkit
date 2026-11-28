@@ -4,6 +4,8 @@
 
 - **G1 自建库**：测试代码不得为“图省事”自建 SQLite（连接串字面量 / 直接构造引擎 /
   `tmp_path` 派生 `*.db`）；“建库即被测”的用例打 `@pytest.mark.own_db("理由")` 进白名单。
+  窄豁免 `literal_marker`（如 `dialect_literal`）**只放行连接串字面量**——纯字符串断言（URL 归一 /
+  方言识别）不必为此真建引擎；同一作用域的建引擎 / 建表 / 删除仍照常报错。
 - **G2 裸 int ID**：原生 SQL 的 ID 参数必须经测试基座的 `sqlite_id()` 包装；
   绑定 int 常量即违规（SQLite 落 38 位补零 TEXT，裸 int 查不到）。
 - **G3 清理他人数据**：单库叠加下不得 `drop_all` / `create_all` / `TRUNCATE` / `DROP TABLE` /
@@ -291,6 +293,7 @@ class _Scanner(ast.NodeVisitor):
         self.problems: list[str] = []
         self.hits: list[Hit] = []
         self._allowed = 0
+        self._literal_allowed = 0
         self._gated = 0
         self._raw_engines: set[str] = set()
         self._raw_factories: set[str] = set()
@@ -313,11 +316,34 @@ class _Scanner(ast.NodeVisitor):
             self._raw_engines = set(saved[0])
             self._raw_factories = set(saved[1])
             self._raw_sessions = set(saved[2])
+        literal_allowed = self._literal_scope_allowed(node)
         self._allowed += 1 if allowed else 0
+        self._literal_allowed += 1 if literal_allowed else 0
         self.generic_visit(node)
+        self._literal_allowed -= 1 if literal_allowed else 0
         self._allowed -= 1 if allowed else 0
         if saved is not None:
             self._raw_engines, self._raw_factories, self._raw_sessions = saved
+
+    def _literal_scope_allowed(self, node: ast.AST) -> bool:
+        """当前作用域是否带「仅豁免连接串字面量」的窄标记。
+
+        为什么要单独一个标记：纯粹验证 URL 归一 / 方言识别的用例必须写出连接串字面量，但它
+        **不建引擎、不建连**，与「自建库」不是一回事；用一个只放行字面量的标记把两者分开，
+        就不必为字符串断言开整段白名单（那会把建表 / 删除一起放行）。
+
+        Args:
+            node: 模块 / 类 / 函数节点。
+
+        Returns:
+            bool: 该作用域带窄标记为 True；未配置标记名（空串）恒为 False。
+        """
+        marker = self.rule.literal_marker
+        if not marker:
+            return False
+        if _is_allowed(node, marker):
+            return True
+        return isinstance(node, ast.Module) and bool(_pytestmark_reason(node, marker))
 
     def visit_Module(self, node: ast.Module) -> None:
         """模块作用域。
@@ -458,13 +484,13 @@ class _Scanner(ast.NodeVisitor):
         self._visit_with(node)
 
     def visit_Constant(self, node: ast.Constant) -> None:
-        """G1：连接串字面量（内存库不算自建库）。
+        """G1：连接串字面量（内存库也判；纯字符串断言走 `literal_marker`）。
 
         Args:
             node: 常量节点。
         """
         if isinstance(node.value, str) and node.value.startswith(self.rule.db_literal_prefixes):
-            self._report(node, G1, "G1 自建库：连接串字面量（连接串由共享夹具给出，用例不写死方言）")
+            self._report_literal(node, G1, "G1 自建库：连接串字面量（连接串由共享夹具给出，用例不写死方言）")
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
@@ -598,6 +624,18 @@ class _Scanner(ast.NodeVisitor):
                 isinstance(value, ast.Constant) and isinstance(value.value, int) for value in arg.values
             ):
                 self._report(node, G2, "G2 裸 int ID：原生 SQL 绑定 int 常量（应经 sqlite_id() 转补零字符串）")
+
+    def _report_literal(self, node: ast.AST, code: str, message: str) -> None:
+        """记录「连接串字面量」命中（仅该标记放行，其余规则不受影响）。
+
+        Args:
+            node: 命中节点。
+            code: 规则码（当前只用 G1）。
+            message: 问题描述。
+        """
+        if self._literal_allowed:
+            return
+        self._report(node, code, message)
 
     def _report(self, node: ast.AST, code: str, message: str) -> None:
         """记录问题（白名单作用域内跳过）。
@@ -782,6 +820,18 @@ def collect_own_db(rel_path: str, text: str, rule: TestDbIsolationRules) -> list
             continue
         reason = _marker_reason(node, rule.allow_marker) or "缺理由"
         entries.append(f"{rel_path}::{node.name}::{reason}")
+    literal_marker = rule.literal_marker
+    if literal_marker:
+        literal_reason = _pytestmark_reason(tree, literal_marker)
+        if literal_reason:
+            entries.append(f"{rel_path}::<module>::[仅字面量] {literal_reason}")
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if not _is_allowed(node, literal_marker):
+                continue
+            reason = _marker_reason(node, literal_marker) or "缺理由"
+            entries.append(f"{rel_path}::{node.name}::[仅字面量] {reason}")
     return entries
 
 
@@ -937,14 +987,18 @@ def self_test(rule: TestDbIsolationRules) -> int:
     )
     vectors: list[tuple[str, str, int]] = [
         ("合规样本", good, 0),
-        ("白名单放行", own, 0),
-        ("模块级 pytestmark 放行", module_mark, 0),
-        ("内存库不算自建库", 'def test_a():\n    e = create_async_engine("sqlite+aiosqlite://")\n', 0),
+        # 内存库不再豁免：引擎构造判 G1；若字面量本身也命中前缀，再 +1（各仓前缀配置不同）
+        (
+            "引擎构造指向内存库也判自建库",
+            'def test_a():\n    e = create_async_engine("sqlite+aiosqlite://")\n',
+            1 + int("sqlite+aiosqlite://".startswith(rule.db_literal_prefixes)),
+        ),
         ("连接串字面量", literal, 1),
         ("直接构造引擎", engine, 1),
         ("原生 SQL 裸 int ID", raw_sql, 1),
-        ("无 where 清理", cleanup, 1),
-        ("建表 DDL", create_all, 1),
+        # 同一构造名可能同时登记在「清理」与「建表」两栏（各仓配置不同），命中数按配置累加
+        ("无 where 清理", cleanup, int("drop_all" in rule.cleanup_calls) + int("drop_all" in rule.ddl_calls)),
+        ("建表 DDL", create_all, int("create_all" in rule.ddl_calls) + int("create_all" in rule.cleanup_calls)),
         ("原生 TRUNCATE", truncate, 1),
         ("原生 DROP TABLE", drop_table, 1),
         ("假等待 sleep", wait, 1),
@@ -954,9 +1008,41 @@ def self_test(rule: TestDbIsolationRules) -> int:
         ("门外直连写", gate_bypass, 2),
         ("门区间内直连写放行", gate_wrapped, 1),
         ("门外裸会话写", raw_session, 2),
-        ("独立库白名单放行门外写", marked_bypass, 0),
-        ("行尾 own_db 放行门外写", lines_own_db, 1),
     ]
+    if rule.allow_marker:
+        # 白名单关闭的仓（业主口径「严禁自建库」）里这几条本就该报错，向量随配置取舍
+        vectors.extend(
+            [
+                ("白名单放行", own, 0),
+                ("模块级 pytestmark 放行", module_mark, 0),
+                ("独立库白名单放行门外写", marked_bypass, 0),
+                ("行尾 own_db 放行门外写", lines_own_db, 1),
+            ]
+        )
+    if rule.literal_marker:
+        marker = rule.literal_marker
+        vectors.extend(
+            [
+                (
+                    "仅字面量标记放行连接串字面量",
+                    "import pytest\n\n"
+                    f'pytestmark = [pytest.mark.{marker}("方言能力：只断言字符串归一，不建库不建连")]\n\n\n'
+                    "def test_a():\n"
+                    '    url = "sqlite+aiosqlite:///:memory:"\n',
+                    0,
+                ),
+                (
+                    "仅字面量标记不放行建引擎与建表",
+                    "import pytest\n\n"
+                    f'@pytest.mark.{marker}("方言能力：只断言字符串归一，不建库不建连")\n'
+                    "def test_b():\n"
+                    '    url = "sqlite+aiosqlite:///:memory:"\n'
+                    "    engine = create_async_engine(url)\n"
+                    "    metadata.create_all(engine)\n",
+                    2,
+                ),
+            ]
+        )
     bad = 0
     for title, text, expect in vectors:
         found = scan_text("backend/tests/test_demo.py", text, rule)
@@ -965,13 +1051,11 @@ def self_test(rule: TestDbIsolationRules) -> int:
         out(f"  [{flag}] {title}：期望 {expect} 项，实得 {len(found)} 项")
     gate_vectors: list[tuple[str, str, int]] = [
         ("直连共享库未取门", "def helper(url):\n    return create_async_engine(url)\n", 1),
-        ("内存库不算直连", 'def helper():\n    return create_async_engine("sqlite+aiosqlite://")\n', 0),
+        # G5 不判（内存库不挡门）；字面量是否另按 G1 报，取决于该仓的连接串前缀配置
         (
-            "辅助函数白名单放行",
-            "import pytest\n\n\n"
-            '@pytest.mark.own_db("确认是独立库")\n'
-            "def helper(url):\n    return create_async_engine(url)\n",
-            0,
+            "内存库不算直连共享库",
+            'def helper():\n    return create_async_engine("sqlite+aiosqlite://")\n',
+            int("sqlite+aiosqlite://".startswith(rule.db_literal_prefixes)),
         ),
         (
             "辅助函数门外直连写",
@@ -982,6 +1066,16 @@ def self_test(rule: TestDbIsolationRules) -> int:
             2,
         ),
     ]
+    if rule.allow_marker:
+        gate_vectors.append(
+            (
+                "辅助函数白名单放行",
+                "import pytest\n\n\n"
+                '@pytest.mark.own_db("确认是独立库")\n'
+                "def helper(url):\n    return create_async_engine(url)\n",
+                0,
+            )
+        )
     for title, text, expect in gate_vectors:
         found = scan_gate_text("backend/tests_support/demo.py", text, rule)
         flag = "OK" if len(found) == expect else "FAIL"
