@@ -463,11 +463,7 @@ class _Scanner(ast.NodeVisitor):
         Args:
             node: 常量节点。
         """
-        if (
-            isinstance(node.value, str)
-            and node.value.startswith(self.rule.db_literal_prefixes)
-            and not _is_memory_db(node.value, self.rule)
-        ):
+        if isinstance(node.value, str) and node.value.startswith(self.rule.db_literal_prefixes):
             self._report(node, G1, "G1 自建库：连接串字面量（连接串由共享夹具给出，用例不写死方言）")
         self.generic_visit(node)
 
@@ -498,8 +494,8 @@ class _Scanner(ast.NodeVisitor):
             self._check_gate_bypass(node)
             self.generic_visit(node)
             return
-        if name in self.rule.engine_factories and not _engine_on_memory(node, self.rule):
-            self._report(node, G1, f"G1 自建 SQLite：直接构造引擎 {name}()（应用共享夹具）")
+        if name in self.rule.engine_factories:
+            self._report(node, G1, f"G1 自建库：直接构造引擎 {name}()（连接由共享夹具提供）")
         if name in self.rule.cleanup_calls:
             self._report(node, G3, f"G3 清理他人数据：{name}() 会清空共享库（只允许删本用例自造的行）")
         if name in self.rule.ddl_calls:
