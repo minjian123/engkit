@@ -468,7 +468,7 @@ class _Scanner(ast.NodeVisitor):
             and node.value.startswith(self.rule.db_literal_prefixes)
             and not _is_memory_db(node.value, self.rule)
         ):
-            self._report(node, G1, "G1 自建 SQLite：连接串字面量（测试只用 PostgreSQL，不得自建库）")
+            self._report(node, G1, "G1 自建库：连接串字面量（连接串由共享夹具给出，用例不写死方言）")
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
