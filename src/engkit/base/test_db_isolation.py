@@ -363,6 +363,9 @@ class _Scanner(ast.NodeVisitor):
         Returns:
             bool: 该行文本含白名单 marker 为 True。
         """
+        if not self.rule.allow_marker:
+            # 白名单关闭（严禁自建库口径）：行尾注释也不得放行。
+            return False
         lineno = getattr(node, "lineno", 0)
         if not 1 <= lineno <= len(self.lines):
             return False
@@ -465,7 +468,7 @@ class _Scanner(ast.NodeVisitor):
             and node.value.startswith(self.rule.db_literal_prefixes)
             and not _is_memory_db(node.value, self.rule)
         ):
-            self._report(node, G1, "G1 自建 SQLite：连接串字面量（应用共享夹具；确需建库请打 own_db 白名单）")
+            self._report(node, G1, "G1 自建 SQLite：连接串字面量（测试只用 PostgreSQL，不得自建库）")
         self.generic_visit(node)
 
     def visit_Call(self, node: ast.Call) -> None:
@@ -498,9 +501,9 @@ class _Scanner(ast.NodeVisitor):
         if name in self.rule.engine_factories and not _engine_on_memory(node, self.rule):
             self._report(node, G1, f"G1 自建 SQLite：直接构造引擎 {name}()（应用共享夹具）")
         if name in self.rule.cleanup_calls:
-            self._report(node, G3, f"G3 清理他人数据：{name}() 会清空共享库（确需请打 own_db 白名单）")
+            self._report(node, G3, f"G3 清理他人数据：{name}() 会清空共享库（只允许删本用例自造的行）")
         if name in self.rule.ddl_calls:
-            self._report(node, G3, f"G3 共享库 DDL：{name}() 会建 / 删共享库的表（确需请打 own_db 白名单）")
+            self._report(node, G3, f"G3 共享库 DDL：{name}() 会建 / 删共享库的表（结构只由初始化通道建）")
         if name in self.rule.wait_calls:
             self._report(node, G4, f"G4 假等待：{name}() 取代了确定性断言（改为轮询条件 / 等事件）")
         if (
@@ -573,15 +576,24 @@ class _Scanner(ast.NodeVisitor):
         Args:
             node: 调用节点。
         """
-        if not node.args or not isinstance(node.args[0], ast.Constant):
+        if not node.args:
             return
-        sql = node.args[0].value
+        first = node.args[0]
+        # `execute(text("..."))`：SQL 文本包在 `text()` 调用里，要往里看一层。
+        if isinstance(first, ast.Call) and _call_name(first) == "text" and first.args:
+            first = first.args[0]
+        if not isinstance(first, ast.Constant):
+            return
+        sql = first.value
         if not isinstance(sql, str):
             return
         lowered = sql.lower()
         for pattern in self.rule.ddl_sql_patterns:
             if pattern in lowered:
-                self._report(node, G3, f"G3 共享库 DDL：原生 SQL 含 `{pattern.upper()}`（会打到共享库上他人数据）")
+                if pattern == "delete from":
+                    self._report(node, G3, "G3 清理他人数据：原生 SQL 含 `DELETE FROM`（只允许删本用例自造的行）")
+                else:
+                    self._report(node, G3, f"G3 共享库 DDL：原生 SQL 含 `{pattern.upper()}`（结构只由初始化通道建）")
                 break
         if not any(f"{column} =" in lowered or f"{column} in" in lowered for column in self.rule.id_columns):
             return
