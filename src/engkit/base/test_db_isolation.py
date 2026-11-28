@@ -54,7 +54,12 @@ G3 = "G3"
 G4 = "G4"
 G5 = "G5"
 G6 = "G6"
-"""规则码（基线快照按「文件 + 规则码」计数，行号变动不失效）。"""
+G7 = "G7"
+"""规则码（G7 不进基线、不受白名单与窄标记放行）。
+
+G7（2026-11-28 业主口径「禁止跑假引擎，护栏立即报错」）：把引擎 / 会话工厂 / 会话层换成替身
+即违规——真库行为只能在共享库上按命名空间验证，结构变更只归初始化通道。
+"""
 
 _SESSION_FACTORIES = ("async_sessionmaker", "sessionmaker")
 """裸会话工厂构造名（对应门版是 `gated_sessionmaker`）。"""
@@ -354,11 +359,12 @@ class _Scanner(ast.NodeVisitor):
         self._scope(node)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        """类作用域。
+        """类作用域（含 G7 替身类判定）。
 
         Args:
             node: 类节点。
         """
+        self._check_stand_in_class(node)
         self._scope(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
@@ -435,6 +441,7 @@ class _Scanner(ast.NodeVisitor):
             node: 赋值节点。
         """
         self._track_assignment(node.targets, node.value)
+        self._check_substitution(node)
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
@@ -444,6 +451,7 @@ class _Scanner(ast.NodeVisitor):
             node: 注解赋值节点。
         """
         self._track_assignment([node.target], node.value)
+        self._check_substitution(node)
         self.generic_visit(node)
 
     def _visit_with(self, node: ast.With | ast.AsyncWith) -> None:
@@ -500,6 +508,7 @@ class _Scanner(ast.NodeVisitor):
             node: 调用节点。
         """
         name = _call_name(node)
+        self._check_substitution(node)
         # `delete(X).where(...)` 的外层调用先于内层被访问：在这里登记「已带过滤条件」的内层
         # `delete(X)` 节点，避免把链式写法误判成「无 where 的全表删除」。
         func = node.func
@@ -636,6 +645,65 @@ class _Scanner(ast.NodeVisitor):
         if self._literal_allowed:
             return
         self._report(node, code, message)
+
+    def _report_hard(self, node: ast.AST, code: str, message: str) -> None:
+        """记录违规（不看白名单与窄标记，G7 专用）。
+
+        Args:
+            node: 命中节点。
+            code: 规则码。
+            message: 问题描述。
+        """
+        lineno = getattr(node, "lineno", 0)
+        self.problems.append(f"{self.rel_path}:{lineno}: {message}")
+        self.hits.append(Hit(self.rel_path, code, lineno, message))
+
+    def _check_substitution(self, node: ast.AST) -> None:
+        """G7：把引擎 / 会话工厂换成替身。
+
+        Args:
+            node: 调用或赋值节点。
+        """
+        if isinstance(node, ast.Call):
+            if _call_name(node) != "setattr" or len(node.args) < 2:
+                return
+            second = node.args[1]
+            if (
+                isinstance(second, ast.Constant)
+                and isinstance(second.value, str)
+                and second.value in self.rule.substitution_calls
+            ):
+                self._report_hard(
+                    node,
+                    G7,
+                    f"G7 假引擎 / 假会话：把 {second.value}() 换成替身"
+                    "（真库行为只能在共享库上按命名空间验证，结构变更只归初始化通道）",
+                )
+            return
+        targets: list[ast.expr] = []
+        if isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        for target in targets:
+            if isinstance(target, ast.Attribute) and target.attr in self.rule.substitution_calls:
+                self._report_hard(
+                    node,
+                    G7,
+                    f"G7 假引擎 / 假会话：直接改写 {target.attr}（引擎 / 会话工厂不得被替身覆盖）",
+                )
+
+    def _check_stand_in_class(self, node: ast.ClassDef) -> None:
+        """G7：自定义「引擎 / 会话 / 工厂」替身类。
+
+        Args:
+            node: 类定义节点。
+        """
+        name = node.name.lstrip("_")
+        if any(name.startswith(prefix) for prefix in self.rule.stand_in_prefixes) and name.endswith(
+            ("Engine", "Session", "Factory")
+        ):
+            self._report_hard(node, G7, f"G7 假引擎 / 假会话：自定义替身类 {node.name}")
 
     def _report(self, node: ast.AST, code: str, message: str) -> None:
         """记录问题（白名单作用域内跳过）。
@@ -1008,6 +1076,26 @@ def self_test(rule: TestDbIsolationRules) -> int:
         ("门外直连写", gate_bypass, 2),
         ("门区间内直连写放行", gate_wrapped, 1),
         ("门外裸会话写", raw_session, 2),
+        (
+            "换引擎工厂为替身",
+            'def test_g7a(monkeypatch, mod):\n    monkeypatch.setattr(mod, "create_async_engine", object())\n',
+            1,
+        ),
+        (
+            "换会话工厂为替身",
+            'def test_g7b(monkeypatch, mod):\n    monkeypatch.setattr(mod, "async_sessionmaker", object())\n',
+            1,
+        ),
+        (
+            "自定义引擎替身类",
+            "class _FakeEngine:\n    pass\n\n\ndef test_g7c():\n    return _FakeEngine()\n",
+            1,
+        ),
+        (
+            "替换非引擎属性不误判",
+            'def test_g7d(monkeypatch, mod):\n    monkeypatch.setattr(mod, "inspect", object())\n',
+            0,
+        ),
     ]
     if rule.allow_marker:
         # 白名单关闭的仓（业主口径「严禁自建库」）里这几条本就该报错，向量随配置取舍

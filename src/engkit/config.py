@@ -810,6 +810,9 @@ class TestDbIsolationRules:
             只放行 G1 的**字面量**命中，同作用域内的建引擎 / 建表 / 删除仍照常报错；空串表示关闭。
         db_literal_prefixes: 自建库判定的连接串前缀（字符串常量命中即违规）。
         engine_factories: 引擎构造函数名（测试代码内直接构造即违规）。
+        substitution_calls: 不得被替身的构造名（引擎 / 会话工厂；把任一层换成替身即 G7）。
+        stand_in_prefixes: 替身类名前缀（`Fake` / `Stub` / `Mock`；与 `Engine` / `Session` /
+            `Factory` 结尾组合即视为「引擎 / 会话替身」并报 G7）。
         db_file_suffixes: 临时库文件名后缀（`tmp_path / "x.db"` 命中即违规）。
         id_columns: 原生 SQL 里按 ID 过滤的列名（绑定 int 常量即违规）。
         cleanup_calls: 全表清理调用名（`drop_all` 等，无白名单即违规）。
@@ -829,6 +832,13 @@ class TestDbIsolationRules:
     literal_marker: str = ""
     db_literal_prefixes: tuple[str, ...] = ("sqlite+aiosqlite:///", "sqlite:///")
     engine_factories: tuple[str, ...] = ("create_async_engine", "create_engine")
+    substitution_calls: tuple[str, ...] = (
+        "create_async_engine",
+        "create_engine",
+        "async_sessionmaker",
+        "sessionmaker",
+    )
+    stand_in_prefixes: tuple[str, ...] = ("Fake", "Stub", "Mock")
     db_file_suffixes: tuple[str, ...] = (".db",)
     id_columns: tuple[str, ...] = ("id",)
     cleanup_calls: tuple[str, ...] = ("drop_all",)
@@ -2025,6 +2035,8 @@ def _parse_test_db_isolation_rules(table: dict[str, Any], where: str) -> TestDbI
             "literal_marker",
             "db_literal_prefixes",
             "engine_factories",
+            "substitution_calls",
+            "stand_in_prefixes",
             "db_file_suffixes",
             "id_columns",
             "cleanup_calls",
@@ -2046,6 +2058,13 @@ def _parse_test_db_isolation_rules(table: dict[str, Any], where: str) -> TestDbI
         literal_marker=_string(table, "literal_marker", where, ""),
         db_literal_prefixes=_strings(table, "db_literal_prefixes", where, ("sqlite+aiosqlite:///", "sqlite:///")),
         engine_factories=_strings(table, "engine_factories", where, ("create_async_engine", "create_engine")),
+        substitution_calls=_strings(
+            table,
+            "substitution_calls",
+            where,
+            ("create_async_engine", "create_engine", "async_sessionmaker", "sessionmaker"),
+        ),
+        stand_in_prefixes=_strings(table, "stand_in_prefixes", where, ("Fake", "Stub", "Mock")),
         db_file_suffixes=_strings(table, "db_file_suffixes", where, (".db",)),
         id_columns=_strings(table, "id_columns", where, ("id",)),
         cleanup_calls=_strings(table, "cleanup_calls", where, ("drop_all",)),
