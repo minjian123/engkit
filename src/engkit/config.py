@@ -168,6 +168,8 @@ class CoverageConfig:
         pythonpath: 采集时追加到 `PYTHONPATH` 的目录（相对仓根）。
         data_file: 采集数据文件基址（相对仓根）。
         interpreter: 门禁解释器前缀（缺省与 pytest 命令相同）。
+        pending_modules: 待补覆盖率模块登记清单（JSON，相对仓根；空串表示不启用）。
+            清单内模块的改动行缺口只告警不阻断（只减不增，补齐后删条目）。
     """
 
     data_env: str = "ENGKIT_COVERAGE_DATA"
@@ -177,6 +179,7 @@ class CoverageConfig:
     pythonpath: tuple[str, ...] = ()
     data_file: str = ".coverage"
     interpreter: str = ""
+    pending_modules: str = ""
 
 
 @dataclass(frozen=True)
@@ -2476,7 +2479,16 @@ def parse(raw: dict[str, Any], path: Path) -> Config:
     coverage_table = _table(raw, "coverage", "coverage")
     _check_keys(
         coverage_table,
-        ("data_env", "source_env", "fail_under", "plugin", "pythonpath", "data_file", "interpreter"),
+        (
+            "data_env",
+            "source_env",
+            "fail_under",
+            "plugin",
+            "pythonpath",
+            "data_file",
+            "interpreter",
+            "pending_modules",
+        ),
         "coverage",
     )
     coverage = CoverageConfig(
@@ -2487,6 +2499,7 @@ def parse(raw: dict[str, Any], path: Path) -> Config:
         pythonpath=_strings(coverage_table, "pythonpath", "coverage"),
         data_file=_string(coverage_table, "data_file", "coverage", ".coverage"),
         interpreter=_string(coverage_table, "interpreter", "coverage", ""),
+        pending_modules=_string(coverage_table, "pending_modules", "coverage", ""),
     )
 
     pytest_table = _table(raw, "pytest", "pytest")

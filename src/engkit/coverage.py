@@ -735,6 +735,48 @@ def statements_of(payload: Any, relative: str) -> tuple[set[int], set[int]] | No
     return None
 
 
+def read_pending_modules(path: Path) -> tuple[str, ...]:
+    """读取「待补覆盖率模块」登记清单。
+
+    登记的是点分模块名（如 `bms_core.db.bootstrap`）；清单只减不增——补齐用例后逐条删除。
+    文件缺失 / 非法时按空清单处理（不阻断，避免清单笔误把门禁打挂）。
+
+    Args:
+        path: 清单文件路径。
+
+    Returns:
+        tuple[str, ...]: 模块名清单。
+    """
+    if not path.is_file():
+        return ()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return ()
+    entries = payload.get("entries") if isinstance(payload, dict) else None
+    if not isinstance(entries, list):
+        return ()
+    names: list[str] = []
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(entry.get("module"), str):
+            names.append(str(entry["module"]))
+    return tuple(names)
+
+
+def _is_pending(relative: str, pending: tuple[str, ...]) -> bool:
+    """判断改动文件是否属于「待补模块」登记范围。
+
+    Args:
+        relative: 仓根相对路径。
+        pending: 点分模块名清单。
+
+    Returns:
+        bool: 命中待补清单为 True。
+    """
+    normalized = relative.replace("\\", "/")
+    return any(normalized.endswith(f"/{module.replace('.', '/')}.py") for module in pending)
+
+
 def check_changed(
     root: Path,
     data_file: Path,
@@ -742,6 +784,7 @@ def check_changed(
     files: tuple[str, ...],
     *,
     quiet: bool = False,
+    pending: tuple[str, ...] = (),
 ) -> int:
     """改动行覆盖率门禁：只要求「本次改动的可执行行」被本轮测试执行。
 
@@ -754,6 +797,7 @@ def check_changed(
         out: JSON 报告落点。
         files: 改动文件（仓根相对）。
         quiet: 是否抑制通过时的度量输出。
+        pending: 待补模块清单（命中者缺口只告警不阻断）。
 
     Returns:
         int: 退出码（0 达标 / 1 存在未覆盖的改动行 / 2 未采集到数据）。
@@ -763,6 +807,7 @@ def check_changed(
         return 2
     payload = export_json(data_file, out)
     gaps: dict[str, tuple[int, ...]] = {}
+    deferred: dict[str, tuple[int, ...]] = {}
     checked = 0
     skipped = 0
     for relative in files:
@@ -780,9 +825,15 @@ def check_changed(
             number for number in changed_lines(root, relative) if number in statements and number in missing
         )
         if uncovered:
-            gaps[relative] = uncovered
+            if _is_pending(relative, pending):
+                deferred[relative] = uncovered
+            else:
+                gaps[relative] = uncovered
     if skipped:
         print(f"[diff-coverage] 跳过 {skipped} 个未采集文件（无同名测试，交推送环）")
+    for relative, numbers in deferred.items():
+        shown = "、".join(str(n) for n in numbers)
+        print(f"[diff-coverage] 待补（已登记豁免）：{relative}: {shown}")
     if not checked:
         if not quiet:
             print("[diff-coverage] 无可判文件：本轮改动的源文件均未被覆盖率采集")

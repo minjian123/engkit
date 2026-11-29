@@ -675,6 +675,9 @@ def _cmd_coverage_changed(args: argparse.Namespace) -> int:
     if args.clean:
         coverage.cleanup(data_file)
     files = tuple(line.strip() for line in sys.stdin.read().splitlines() if line.strip())
+    cfg = _load(args)
+    pending_path = Path(cfg.root) / cfg.coverage.pending_modules if cfg.coverage.pending_modules else None
+    pending = coverage.read_pending_modules(pending_path) if pending_path is not None else ()
     try:
         return coverage.check_changed(
             Path(args.root).resolve(),
@@ -682,6 +685,7 @@ def _cmd_coverage_changed(args: argparse.Namespace) -> int:
             Path(args.out).resolve(),
             files,
             quiet=args.quiet,
+            pending=pending,
         )
     except RuntimeError as exc:
         error(f"[coverage-changed] {exc}")
