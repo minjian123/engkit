@@ -870,7 +870,7 @@ class TestStructureRules:
         case_module: 根系与能力层落点（`asyncSetUp` 全仓唯一处；相对仓根）。
         case_bases: 允许的根类名（能力层）。
         capability_bases: 能力层类名（服务用例不得直接继承）。
-        middle_layer: 服务中间层文件（其中的类也算允许的根；相对仓根）。
+        middle_layer: 服务中间层文件清单（其中的类也算允许的根；相对仓根；单文件字符串或多文件数组两态）。
         service_roots: 服务侧测试根（相对仓根；其下用例不得直连能力层）。
         driver_name: 唯一驱动夹具名。
         driver_file: 驱动夹具落点（相对仓根）。
@@ -887,7 +887,7 @@ class TestStructureRules:
     conftest_name: str = "conftest.py"
     case_bases: tuple[str, ...] = ("Case", "UnitCase", "DbCase", "ApiCase", "FlowCase")
     capability_bases: tuple[str, ...] = ("Case", "UnitCase", "DbCase", "ApiCase", "FlowCase")
-    middle_layer: str = ""
+    middle_layer: tuple[str, ...] = ()
     service_roots: tuple[str, ...] = ()
     driver_name: str = "case_lifecycle"
     lifecycle_names: tuple[str, ...] = ("asyncSetUp", "asyncTearDown")
@@ -1224,6 +1224,29 @@ def _string(source: dict[str, Any], key: str, where: str, default: Any = _MISSIN
         Any: 字符串取值。
     """
     return _scalar(source, key, where, str, default)
+
+
+def _middle_layers(source: dict[str, Any], where: str) -> tuple[str, ...]:
+    """取「服务中间层文件」清单（兼容单文件字符串与多文件数组两态）。
+
+    Args:
+        source: 表。
+        where: 位置描述。
+
+    Returns:
+        tuple[str, ...]: 相对仓根的路径元组（未配置为空）。
+
+    Raises:
+        ConfigError: 类型不符（既不是字符串也不是字符串数组）。
+    """
+    if "middle_layer" not in source:
+        return ()
+    value = source["middle_layer"]
+    if isinstance(value, str):
+        return (value,) if value else ()
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return tuple(value)
+    raise _fail(where, "`middle_layer` 应为字符串或字符串数组")
 
 
 def _strings(source: dict[str, Any], key: str, where: str, default: tuple[str, ...] = ()) -> tuple[str, ...]:
@@ -2189,7 +2212,7 @@ def _parse_test_structure_rules(table: dict[str, Any], where: str) -> TestStruct
         capability_bases=_strings(
             table, "capability_bases", where, ("Case", "UnitCase", "DbCase", "ApiCase", "FlowCase")
         ),
-        middle_layer=_string(table, "middle_layer", where, ""),
+        middle_layer=_middle_layers(table, where),
         service_roots=_strings(table, "service_roots", where, ()),
         driver_name=_string(table, "driver_name", where, "case_lifecycle"),
         driver_file=_string(table, "driver_file", where, ""),

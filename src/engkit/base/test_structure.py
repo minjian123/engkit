@@ -328,14 +328,15 @@ def _known_bases(root: Path, rule: TestStructureRules) -> frozenset[str]:
         frozenset[str]: 根类名集合。
     """
     names: set[str] = set(rule.case_bases)
-    middle = root / rule.middle_layer
-    if middle.is_file():
+    for relative in rule.middle_layer:
+        middle = root / relative
+        if not middle.is_file():
+            continue
         try:
             tree = ast.parse(middle.read_text(encoding="utf-8"))
         except (OSError, SyntaxError):
-            tree = None
-        if tree is not None:
-            names.update(node.name for node in tree.body if isinstance(node, ast.ClassDef))
+            continue
+        names.update(node.name for node in tree.body if isinstance(node, ast.ClassDef))
     return frozenset(names)
 
 

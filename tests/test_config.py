@@ -330,3 +330,42 @@ def test_gate_log_file_defaults_and_overrides(build_repo) -> None:
     config = BASE_CONFIG.replace("[guard]", '[preflight.gate]\nlog_file = "x/run.log"\n\n[guard]')
     overridden = load(build_repo(config=config) / "engkit.toml").preflight.gate
     assert overridden.log_file == "x/run.log"
+
+
+def test_test_structure_middle_layer_two_forms(tmp_path: Path) -> None:
+    """`[rules.test_structure].middle_layer` 支持单文件字符串与多文件数组两态。"""
+    single = _write(
+        tmp_path,
+        '[docs]\nroot = "d"\n[rules.test_structure]\nscan_targets = ["backend"]\n'
+        'case_module = "backend/case.py"\ndriver_file = "backend/plugin.py"\n'
+        'middle_layer = "backend/cases.py"\n',
+    )
+    single_rule = load(single).test_structure_rules
+    assert single_rule is not None
+    assert single_rule.middle_layer == ("backend/cases.py",)
+
+    multiple = _write(
+        tmp_path,
+        '[docs]\nroot = "d"\n[rules.test_structure]\nscan_targets = ["backend"]\n'
+        'case_module = "backend/case.py"\ndriver_file = "backend/plugin.py"\n'
+        'middle_layer = ["backend/cases.py", "backend/service_cases.py"]\n',
+        name="engkit-multi.toml",
+    )
+    multiple_rule = load(multiple).test_structure_rules
+    assert multiple_rule is not None
+    assert multiple_rule.middle_layer == (
+        "backend/cases.py",
+        "backend/service_cases.py",
+    )
+
+
+def test_test_structure_middle_layer_invalid(tmp_path: Path) -> None:
+    """非法类型（既非字符串也非字符串数组）报错。"""
+    path = _write(
+        tmp_path,
+        '[docs]\nroot = "d"\n[rules.test_structure]\nscan_targets = ["backend"]\n'
+        'case_module = "backend/case.py"\ndriver_file = "backend/plugin.py"\n'
+        "middle_layer = 3\n",
+    )
+    with pytest.raises(ConfigError, match="middle_layer"):
+        load(path)

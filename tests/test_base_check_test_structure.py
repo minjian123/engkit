@@ -20,7 +20,7 @@ RULE = StructureRules(
     scan_targets=("backend",),
     case_module="backend/case.py",
     driver_file="backend/plugin.py",
-    middle_layer="backend/middle.py",
+    middle_layer=("backend/middle.py",),
     service_roots=("backend/services",),
 )
 """缺省规则（与 bms 的 engkit.toml 同形）。"""
@@ -146,6 +146,26 @@ def test_known_bases_reads_middle_layer(tmp_path: Path) -> None:
 
     middle.write_text("class (:\n", encoding="utf-8")
     assert test_structure._known_bases(tmp_path, RULE) == frozenset(rule_name for rule_name in RULE.case_bases)
+
+
+def test_known_bases_reads_multiple_middle_layers(tmp_path: Path) -> None:
+    """中间层支持多文件：两处定义的类都算允许的根（第 78 批 bms 分兩簇落文件）。"""
+    (tmp_path / "backend").mkdir(parents=True)
+    first = tmp_path / "backend" / "cases.py"
+    second = tmp_path / "backend" / "service_cases.py"
+    first.write_text("class PlatformCase(UnitCase):\n    pass\n", encoding="utf-8")
+    second.write_text("class FileCase(ApiCase):\n    pass\n", encoding="utf-8")
+    rule = StructureRules(
+        scan_targets=("backend",),
+        case_module="backend/case.py",
+        driver_file="backend/plugin.py",
+        middle_layer=("backend/cases.py", "backend/service_cases.py"),
+        service_roots=("backend/services",),
+    )
+
+    names = test_structure._known_bases(tmp_path, rule)
+
+    assert {"PlatformCase", "FileCase"} <= names
 
 
 def test_iter_files_full_and_incremental(tmp_path: Path) -> None:
