@@ -20,6 +20,17 @@
   指向这三类容器。真实运行里装配结果由系统装配器唯一决定，用例改它等于伪造运行形态。
   确认为了让装配模型统一，P5 **不留行内豁免**，存量只能靠基线递减。
 
+  三条判据细节（2026-12-04 收窄，任务 15_04 / 第 84 批）：
+
+  - **`state` 段只看宿主**：只有 `[rules.test_premises].state_roots`（缺省 `app`）里的应用对象
+    作为宿主的 `state` 段才算装配态——`app.state.x` / `self.app.state.x` / `request.app.state.x`
+    命中；`row.state = ...`（ORM 行属性）、`self.state = ...`（测试类自有字段）不算。
+  - **自带 app 不算**：文件内出现 `app = <own_app_factories 内的调用>`（如 `app = build_own_app()`）
+    时，该文件里的裸名 `app.state.*` 写属于「用例自带独立 app」（《测试规范》§2 第 11 条允许），
+    不判；`self.app.state.*` 仍判（属性链拿到的才是装配态）。
+  - **`get_settings()` 出现在属性链任意段即命中**：`get_settings().app.debug = True` 与
+    `get_settings().max_active = 3` 同属「写全局配置」，此前只看首段会漏掉多段链。
+
 判定用 AST（不用正则），避免注释与字符串误判；支持 `--files-from` 增量、`--list-own-db` 台账导出、
 `--update-baseline` 递减。存量违规由 `[rules.test_premises].baseline` 快照登记，**只减不增**。
 """
@@ -296,6 +307,7 @@ class _Scanner(ast.NodeVisitor):
         self.hits: list[Hit] = []
         self._headers: list[range] = []
         self._module_integration = False
+        self._own_apps: set[str] = set()
 
     def _premise_kind(self, lineno: int) -> str:
         """取某行的豁免注释类别（`# premise: <kind> <说明>`）。
@@ -364,9 +376,39 @@ class _Scanner(ast.NodeVisitor):
             node: 模块节点。
         """
         self._module_integration = _pytestmark_has(node, self.rule.integration_marker)
+        self._collect_own_apps(node)
         for call in _pytestmark_calls(node, self.rule.own_marker):
             self._check_scope(call.lineno, _marker_scope(call), self._module_integration)
         self._enter(node)
+
+    def _collect_own_apps(self, node: ast.Module) -> None:
+        """收集本文件内「用例自带的应用」变量名（P5 判据豁免面）。
+
+        为什么要在扫描前预收集：自带 app 与装配态 app 在静态上看都是 `app.state.x = ...`，
+        区别只在 `app` 的来源——`app = build_own_app()` 是本文件自建（《测试规范》§2 第 11 条
+        允许），`self.app` 是装配器给的对象。按「裸名被本文件用构造调用赋值过」认自带，
+        避免让合法写法（验证装配失败 / 破坏性操作）必须先撞一次护栏。
+
+        Args:
+            node: 模块节点。
+        """
+        for sub in ast.walk(node):
+            targets: list[ast.expr] = []
+            value: ast.expr | None = None
+            if isinstance(sub, ast.Assign):
+                targets = list(sub.targets)
+                value = sub.value
+            elif isinstance(sub, ast.AnnAssign) and sub.value is not None:
+                targets = [sub.target]
+                value = sub.value
+            if value is None or not isinstance(value, ast.Call):
+                continue
+            factory = _dotted(value.func).split(".")[-1]
+            if factory not in self.rule.own_app_factories:
+                continue
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    self._own_apps.add(target.id)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         """类作用域。
@@ -542,6 +584,14 @@ class _Scanner(ast.NodeVisitor):
     def _is_state_container(self, text: str) -> bool:
         """判表达式是否指向受保护的装配状态容器。
 
+        判定分三条（2026-12-04 收窄；口径见模块文档 P5 段）：
+
+        1. 首段是 `settings` 变量，或属性链**任意段**是 `get_settings()` 调用 → 全局配置；
+        2. 任意段是 `dependency_overrides` → 依赖覆盖容器（FastAPI 专有，不看宿主）；
+        3. `state` 段（`state_attr_names`）的**宿主段**在 `state_roots` 内才算装配态——
+           `app.state` / `self.app.state` 命中，`row.state` / `self.state` 不命中；裸名宿主
+           若被本文件用自带应用构造调用赋值过（`app = build_own_app()`），按用例自带 app 放行。
+
         Args:
             text: 属性链文本（`app.state` / `app.dependency_overrides` / `get_settings()`）。
 
@@ -550,17 +600,23 @@ class _Scanner(ast.NodeVisitor):
         """
         if not text:
             return False
-        if text.endswith("()"):
-            return text[:-2].split(".")[-1] in self.rule.settings_getters
         segments = text.split(".")
         if segments[0] in self.rule.settings_names:
             return True
-        last = segments[-1]
-        if last in self.rule.override_attrs:
+        if any(segment == f"{name}()" for name in self.rule.settings_getters for segment in segments):
             return True
-        if len(segments) >= 2 and last in self.rule.state_attr_names:
+        if any(segment in self.rule.override_attrs for segment in segments):
             return True
-        return len(segments) >= 2 and segments[-2] in self.rule.state_attr_names
+        for index, segment in enumerate(segments):
+            if index == 0 or segment not in self.rule.state_attr_names:
+                continue
+            host = segments[index - 1]
+            if host not in self.rule.state_roots:
+                continue
+            if index == 1 and host in self._own_apps:
+                continue
+            return True
+        return False
 
     def _check_write(self, target: ast.expr, lineno: int) -> None:
         """P5：赋值目标是否落在装配状态上。
@@ -884,6 +940,11 @@ def self_test(rule: TestPremisesRules) -> int:
     p5_setattr_other = 'def test_a(client, monkeypatch):\n    monkeypatch.setattr(client, "x", 1)\n'
     p5_local_cache = 'def test_a():\n    cache = {}\n    cache["k"] = 1\n    state = {}\n    state["k"] = 1\n'
     p5_getter_copy = "def test_a():\n    assert get_settings().model_copy().x == 1\n"
+    p5_getter_chain = "def test_a():\n    get_settings().app.debug = True\n"
+    p5_orm_state = 'async def test_a(row):\n    row.state = "active"\n'
+    p5_self_state = "def test_a():\n    self.state = 1\n    self.state.counter = 1\n"
+    p5_own_app = "def test_a():\n    app = build_own_app()\n    app.state.flag = True\n"
+    p5_assembled_state = "def test_a():\n    self.app.state.metrics = None\n"
     broken = "def (:\n"
     module_mark = "import pytest\n\npytestmark = [pytest.mark.own_db('整份文件建库即被测', scope='ddl')]\n"
     module_mark_missing = "import pytest\n\npytestmark = [pytest.mark.own_db('整份文件建库即被测')]\n"
@@ -918,6 +979,11 @@ def self_test(rule: TestPremisesRules) -> int:
         ("反射改普通对象不误判", p5_setattr_other, []),
         ("局部变量与字典写不误判", p5_local_cache, []),
         ("配置副本读取不误判", p5_getter_copy, []),
+        ("全局配置多段链写被拦", p5_getter_chain, [P5]),
+        ("ORM 行状态字段不误判", p5_orm_state, []),
+        ("测试类自有状态不误判", p5_self_state, []),
+        ("用例自带应用不误判", p5_own_app, []),
+        ("装配态应用状态仍被拦", p5_assembled_state, [P5]),
         ("语法错误不崩", broken, []),
         ("模块级 marker 合法放行", module_mark, []),
         ("模块级 marker 缺 scope 被拦", module_mark_missing, [P3]),

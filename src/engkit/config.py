@@ -965,7 +965,11 @@ class TestPremisesRules:
         resident_scopes: 装配夹具允许的常驻粒度。
         lock_calls: 跨进程锁入口名（P4 判定范围）。
         lock_targets: 禁止整段独占的锁名清单。
-        state_attr_names: 应用状态容器属性名（P5；属性链倒数第二段命中即算 `app.state`）。
+        state_attr_names: 应用状态容器属性名（P5；只看该段的**宿主**是否为应用对象）。
+        state_roots: 应用对象名清单（P5；`state_attr_names` 段的宿主命中本清单才算装配态，
+            如 `app.state` / `self.app.state`；`row.state` / `self.state` 不算）。
+        own_app_factories: 自带应用构造入口名（P5；`app = <该清单内的调用>` 视为用例自带 app，
+            其 `app.state.*` 写不判装配态——口径见《测试规范》§2 第 11 条「确需时用例自带独立 app」）。
         override_attrs: 依赖覆盖容器属性名（P5；下标写 / 整体写 / 容器方法均命中）。
         state_methods: 禁止在状态容器上调用的变更方法（P5）。
         setattr_calls: 反射写属性入口名（P5；目标为上述三类容器时命中）。
@@ -989,6 +993,15 @@ class TestPremisesRules:
     lock_calls: tuple[str, ...] = ("file_lock",)
     lock_targets: tuple[str, ...] = ("platform-global-state",)
     state_attr_names: tuple[str, ...] = ("state",)
+    state_roots: tuple[str, ...] = ("app",)
+    own_app_factories: tuple[str, ...] = (
+        "build_own_app",
+        "create_own_app",
+        "own_app",
+        "build_app",
+        "create_app",
+        "FastAPI",
+    )
     override_attrs: tuple[str, ...] = ("dependency_overrides",)
     state_methods: tuple[str, ...] = ("update", "clear", "pop", "setdefault")
     setattr_calls: tuple[str, ...] = ("setattr", "delattr")
@@ -2132,6 +2145,8 @@ def _parse_test_premises_rules(table: dict[str, Any], where: str) -> TestPremise
             "lock_calls",
             "lock_targets",
             "state_attr_names",
+            "state_roots",
+            "own_app_factories",
             "override_attrs",
             "state_methods",
             "setattr_calls",
@@ -2162,6 +2177,13 @@ def _parse_test_premises_rules(table: dict[str, Any], where: str) -> TestPremise
         lock_calls=_strings(table, "lock_calls", where, ("file_lock",)),
         lock_targets=_strings(table, "lock_targets", where, ("platform-global-state",)),
         state_attr_names=_strings(table, "state_attr_names", where, ("state",)),
+        state_roots=_strings(table, "state_roots", where, ("app",)),
+        own_app_factories=_strings(
+            table,
+            "own_app_factories",
+            where,
+            ("build_own_app", "create_own_app", "own_app", "build_app", "create_app", "FastAPI"),
+        ),
         override_attrs=_strings(table, "override_attrs", where, ("dependency_overrides",)),
         state_methods=_strings(table, "state_methods", where, ("update", "clear", "pop", "setdefault")),
         setattr_calls=_strings(table, "setattr_calls", where, ("setattr", "delattr")),
