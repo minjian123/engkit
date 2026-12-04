@@ -216,6 +216,9 @@ def test_gate_command(cfg) -> None:
     assert "engkit_main" in argv[-1]
     assert "--module" in argv[-1]
     assert "--gaps-out" in argv[-1]
+    # 门禁子进程继承 pytest 工作目录（如 `backend`），必须显式带仓根配置，
+    # 否则靠 cwd 探测会报「未找到 engkit.toml」（本地推送环实测）。
+    assert f"'--config', {str(cfg.path)!r}" in argv[-1]
 
 
 def test_run_pytest_once(tmp_path: Path) -> None:

@@ -704,7 +704,19 @@ def gate_command(cfg: Config, data_file: Path, report: Path, modules: list[str],
         list[str]: 命令。
     """
     source_root = Path(__file__).resolve().parents[1].as_posix()
-    args = ["coverage", "--data-file", str(data_file), "--out", str(report), "--fail-under", str(fail_under)]
+    args = [
+        "coverage",
+        # 显式传配置：门禁子进程继承 pytest 工作目录（如 `backend`），仓根配置不在该目录下，
+        # 靠 cwd 探测会报「未找到 engkit.toml」。CI 从仓根跑不会踩到，本地推送环会。
+        "--config",
+        str(cfg.path),
+        "--data-file",
+        str(data_file),
+        "--out",
+        str(report),
+        "--fail-under",
+        str(fail_under),
+    ]
     args.extend(["--gaps-out", str(data_file.parent / coverage.GAPS_TEXT_NAME)])
     for module in modules:
         args.extend(["--module", module])
