@@ -204,6 +204,24 @@ def test_read_files_from_file_and_stdin(tmp_path: Path, monkeypatch) -> None:
     assert cli._read_files_from("-") == ("src/c.py",)
 
 
+def test_coverage_reads_pending_modules_from_config(build_repo, monkeypatch, capsys) -> None:
+    """模块级门禁按仓配置读取待补清单并透传给判定（与改动行口径共用同一份清单）。"""
+    from conftest import BASE_CONFIG
+
+    config = BASE_CONFIG.replace("[coverage]", '[coverage]\npending_modules = "pending.json"')
+    root = build_repo(config=config, files={"pending.json": '{"entries": [{"module": "pkg.gap"}]}'})
+    seen: dict[str, tuple[str, ...]] = {}
+
+    def fake_check(data_file, out, modules=(), **kwargs):
+        seen["pending"] = tuple(kwargs.get("pending") or ())
+        return 0
+
+    monkeypatch.setattr(cli.coverage, "check", fake_check)
+    argv = ["coverage", "--root", str(root), "--data-file", "d", "--out", "o"]
+    assert cli.main(argv) == 0
+    assert seen["pending"] == ("pkg.gap",)
+
+
 def test_coverage_files_from_missing_file(tmp_path: Path, capsys) -> None:
     """清单文件不可读即返回 2（不静默按空清单放行）。"""
     code = cli.main(
