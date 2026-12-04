@@ -574,6 +574,7 @@ def test_system_fields_reads_option_set_values(tmp_path: Path) -> None:
                 'name = "示例类型"\n'
                 "items = [\n"
                 '  { value = "dict", label = "字典" },\n'
+                "  { value = 1 },\n"
                 '  { value = "form", label = "表单" },\n'
                 "]\n"
             ),

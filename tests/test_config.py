@@ -369,3 +369,70 @@ def test_test_structure_middle_layer_invalid(tmp_path: Path) -> None:
     )
     with pytest.raises(ConfigError, match="middle_layer"):
         load(path)
+
+
+def test_test_structure_without_middle_layer(tmp_path: Path) -> None:
+    """未登记 `middle_layer` 时取空元组（不是报错）。"""
+    path = _write(
+        tmp_path,
+        '[docs]\nroot = "d"\n[rules.test_structure]\nscan_targets = ["backend"]\n'
+        'case_module = "backend/case.py"\ndriver_file = "backend/plugin.py"\n',
+    )
+    cfg = load(path)
+    rules = cfg.test_structure_rules
+    assert rules is not None
+    assert rules.middle_layer == ()
+
+
+def test_backend_base_profile_invalid(tmp_path: Path) -> None:
+    """`profile` 只允许 platform / product。"""
+    path = _write(
+        tmp_path,
+        '[docs]\nroot = "d"\n[rules.backend_base]\nmanifest = "m.md"\nchain_doc = "c.md"\n'
+        'source_dirs = ["src"]\nerror_codes = "e.py"\nversions_dir = "v"\ndirect_baseline = "b.json"\n'
+        'root_bases_marker = "体系根清单"\nvalue_object_root = "BaseValueObject"\n'
+        'framework_object_root = "BaseFrameworkObject"\ndatasources = ["platform"]\n'
+        'default_chain = "platform"\ndomain_layout = "d.json"\nprofile = "hybrid"\n',
+    )
+    with pytest.raises(ConfigError, match="profile"):
+        load(path)
+
+
+def test_backend_base_segment_invalid(tmp_path: Path) -> None:
+    """错误码段位必须是 2 位数字。"""
+    path = _write(
+        tmp_path,
+        '[docs]\nroot = "d"\n[rules.backend_base]\nmanifest = "m.md"\nchain_doc = "c.md"\n'
+        'source_dirs = ["src"]\nerror_codes = "e.py"\nversions_dir = "v"\ndirect_baseline = "b.json"\n'
+        'root_bases_marker = "体系根清单"\nvalue_object_root = "BaseValueObject"\n'
+        'framework_object_root = "BaseFrameworkObject"\ndatasources = ["platform"]\n'
+        'default_chain = "platform"\ndomain_layout = "d.json"\nerror_code_segment = "1"\n',
+    )
+    with pytest.raises(ConfigError, match="error_code_segment"):
+        load(path)
+
+
+def test_backend_base_product_requires_segment(tmp_path: Path) -> None:
+    """`profile = product` 必须同时登记段位。"""
+    path = _write(
+        tmp_path,
+        '[docs]\nroot = "d"\n[rules.backend_base]\nmanifest = "m.md"\nchain_doc = "c.md"\n'
+        'source_dirs = ["src"]\nerror_codes = "e.py"\nversions_dir = "v"\ndirect_baseline = "b.json"\n'
+        'root_bases_marker = "体系根清单"\nvalue_object_root = "BaseValueObject"\n'
+        'framework_object_root = "BaseFrameworkObject"\ndatasources = ["platform"]\n'
+        'default_chain = "platform"\ndomain_layout = "d.json"\nprofile = "product"\n',
+    )
+    with pytest.raises(ConfigError, match="error_code_segment"):
+        load(path)
+
+
+def test_frontend_base_profile_invalid(tmp_path: Path) -> None:
+    """前端基类规则同样只允许 platform / product。"""
+    path = _write(
+        tmp_path,
+        '[docs]\nroot = "d"\n[rules.frontend_base]\nmanifest = "m.md"\nchain_doc = "c.md"\n'
+        'source_dirs = ["src"]\nbase_source_dirs = ["base"]\nroot_bases_marker = "体系根清单"\n'
+        'profile = "hybrid"\n',
+    )
+    with pytest.raises(ConfigError, match="profile"):
+        load(path)

@@ -264,6 +264,12 @@ def test_gate_bypass_scan_and_incremental(
     ]
     # 内存库豁免 / 直连命中 / 白名单放行 / 语法错误不崩
     assert test_db_isolation.scan_gate_text("support/memory.py", MEMORY_ENGINE, rule) == []
+    # `:memory:` 字面量同样视为「需要干净连接」的正当手段（不经 rule.memory_literals）：
+    # 引擎构造本身不判 G5，只留下「连接串字面量」这条（后者由 own_db / dialect_literal 标注豁免）
+    memory_inline = 'def helper():\n    return create_async_engine("sqlite+aiosqlite:///:memory:")\n'
+    inline_hits = test_db_isolation.scan_gate_text("support/memory2.py", memory_inline, rule)
+    assert any("连接串字面量" in item for item in inline_hits)
+    assert all("G5" not in item for item in inline_hits)
     assert len(test_db_isolation.scan_gate_text("support/helpers.py", BYPASS, rule)) == 1
     own = 'import pytest\n\n\n@pytest.mark.own_db("独立库")\ndef helper(url):\n    return create_async_engine(url)\n'
     assert test_db_isolation.scan_gate_text("support/own.py", own, rule) == []
@@ -458,3 +464,110 @@ def test_literal_marker_only_exempts_literal(tmp_path: Path) -> None:
     # 白名单关闭（业主口径「严禁自建库」）+ 仅字面量标记也关闭：内置向量随配置自洽
     closed = replace(rule, allow_marker="", literal_marker="")
     assert test_db_isolation.self_test(closed) == 0
+
+
+def test_baseline_read_edges(tmp_path: Path) -> None:
+    """基线读取：缺失即空基线；版本 / entries / 条目 / count 四类非法逐一报错。"""
+    from tests.base_fixtures import RULES_TOML
+
+    raw = tomllib.loads(RULES_TOML)
+    raw.setdefault("docs", {"root": "docs"})
+    raw["rules"]["test_db_isolation"]["baseline"] = "baseline.json"
+    cfg = parse(raw, tmp_path / "engkit.toml")
+    rule = cfg.test_db_isolation_rules
+    assert rule is not None
+    assert test_db_isolation.read_baseline(tmp_path / "nope.json", rule) == {}
+
+    path = tmp_path / "baseline.json"
+    path.write_text('{"version": 99, "entries": []}', encoding="utf-8")
+    with pytest.raises(test_db_isolation.BaselineError, match="版本非法"):
+        test_db_isolation.read_baseline(path, rule)
+    path.write_text('{"version": 1, "entries": "x"}', encoding="utf-8")
+    with pytest.raises(test_db_isolation.BaselineError, match="entries 非法"):
+        test_db_isolation.read_baseline(path, rule)
+    path.write_text('{"version": 1, "entries": [1]}', encoding="utf-8")
+    with pytest.raises(test_db_isolation.BaselineError, match="条目非法"):
+        test_db_isolation.read_baseline(path, rule)
+    path.write_text('{"version": 1, "entries": [{"file": "a.py"}]}', encoding="utf-8")
+    with pytest.raises(test_db_isolation.BaselineError, match="字段缺失或非法"):
+        test_db_isolation.read_baseline(path, rule)
+    path.write_text('{"version": 1, "entries": [{"file": "a.py", "code": "G1", "count": 0}]}', encoding="utf-8")
+    with pytest.raises(test_db_isolation.BaselineError, match="count 非法"):
+        test_db_isolation.read_baseline(path, rule)
+
+
+def test_run_baseline_update_and_shrink(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """基线写入 / 校验失败 / 存量递减三条分支。"""
+    from tests.base_fixtures import RULES_TOML
+
+    write(tmp_path, {"src/tests/test_bad.py": BAD})
+    raw = tomllib.loads(RULES_TOML)
+    raw.setdefault("docs", {"root": "docs"})
+    raw["rules"]["test_db_isolation"]["baseline"] = "baseline.json"
+    cfg = parse(raw, tmp_path / "engkit.toml")
+
+    assert test_db_isolation.run(cfg, update_baseline=True) == 0
+    assert "存量基线已更新" in capsys.readouterr().out
+    assert test_db_isolation.run(cfg) == 0
+
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text("{broken", encoding="utf-8")
+    assert test_db_isolation.run(cfg) == 2
+    assert "基线快照不可解析" in capsys.readouterr().out
+
+    assert test_db_isolation.run(cfg, update_baseline=True) == 0
+    (tmp_path / "src" / "tests" / "test_bad.py").unlink()
+    assert test_db_isolation.run(cfg) == 0
+    assert "可跑 --update-baseline 递减基线" in capsys.readouterr().out
+
+
+def test_run_update_without_baseline_path(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """未登记 baseline 时写基线明确拒绝（返 2，不静默跳过）。"""
+    write(tmp_path, {"src/tests/test_bad.py": BAD})
+    cfg = config(tmp_path)
+    assert test_db_isolation.run(cfg, update_baseline=True) == 2
+    assert "未配置 baseline" in capsys.readouterr().out
+
+
+MORE_G3 = """from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+
+
+def test_memory():
+    url = "sqlite+aiosqlite:///:memory:"
+
+
+def test_delete():
+    session.execute(text("DELETE FROM sys_user"))
+
+
+def test_attr_assign():
+    holder.attr = create_async_engine("x")
+
+
+def test_annotated():
+    engine: object = create_async_engine("y")
+
+
+def test_substitution():
+    module.sessionmaker = object
+
+
+def test_memory_engine():
+    create_async_engine("sqlite+aiosqlite:///:memory:")
+"""
+
+
+def test_more_g3_and_g7_paths(tmp_path: Path) -> None:
+    """内存库 / text() 包裹的 DELETE / 属性目标赋值 / 注解赋值 / 直接改写替身。"""
+    from tests.base_fixtures import RULES_TOML
+
+    raw = tomllib.loads(RULES_TOML)
+    raw.setdefault("docs", {"root": "docs"})
+    raw["rules"]["test_db_isolation"]["ddl_sql_patterns"] = ["truncate", "drop table", "delete from"]
+    rule = parse(raw, tmp_path / "engkit.toml").test_db_isolation_rules
+    assert rule is not None
+    hits = test_db_isolation.scan_hits("src/tests/test_more.py", MORE_G3, rule)
+    messages = " ".join(hit.message for hit in hits)
+    assert "原生 SQL 含 `DELETE FROM`" in messages
+    assert "直接改写 sessionmaker" in messages

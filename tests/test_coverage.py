@@ -656,3 +656,38 @@ def test_check_with_empty_batch_does_not_judge_whole_repo(tmp_path: Path, capsys
     assert payload["files"] == []
     # 不传 `paths`（None）仍是「不限文件」：老口径按模块判全仓，不能被上面的分支吃掉
     assert coverage.check(data, root / "r3.json", ()) == 1
+
+
+def test_read_pending_modules_edges(tmp_path: Path) -> None:
+    """待补清单：缺失 / 非法 JSON / 结构不对 一律按空清单；条目逐条筛选。"""
+    assert coverage.read_pending_modules(tmp_path / "missing.json") == ()
+    broken = tmp_path / "broken.json"
+    broken.write_text("{not json", encoding="utf-8")
+    assert coverage.read_pending_modules(broken) == ()
+    shapeless = tmp_path / "shapeless.json"
+    shapeless.write_text('{"entries": "x"}', encoding="utf-8")
+    assert coverage.read_pending_modules(shapeless) == ()
+    mixed = tmp_path / "mixed.json"
+    mixed.write_text(
+        '{"entries": [{"module": "pkg.a"}, 3, {"module": 7}, {"module": "pkg.b"}]}',
+        encoding="utf-8",
+    )
+    assert coverage.read_pending_modules(mixed) == ("pkg.a", "pkg.b")
+
+
+def test_check_changed_defers_pending_module(tmp_path: Path, capsys) -> None:
+    """改动行落在待补模块：只告警不阻断，并逐条列出待补行号。"""
+    repo = _git_repo(tmp_path / "pending")
+    nested = repo / "src" / "pkg"
+    nested.mkdir(parents=True)
+    data = repo / ".coverage"
+    module = nested / "sample.py"
+    module.write_text(_PARTIAL, encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "base"], cwd=repo, check=True)
+    _make_data(data, nested, complete=False)
+    module.write_text("X = 1\n\n\ndef unused():\n    return 4\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    code = coverage.check_changed(repo, data, repo / "r.json", ("src/pkg/sample.py",), pending=("pkg.sample",))
+    assert code == 0
+    assert "待补（已登记豁免）：src/pkg/sample.py" in capsys.readouterr().out

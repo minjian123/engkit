@@ -793,3 +793,94 @@ def test_run_selected_logs_dir_collapse(cfg, monkeypatch, capsys) -> None:
     code = preflight.run_selected(cfg, changed=["backend/libs/pkg_a/src/pkg_a/util.py"], pytest_cmd=PASS_CMD, cov=False)
     assert code == 0
     assert "目录聚合" in capsys.readouterr().out
+
+
+def test_run_selected_push_rejects_unresolvable_base(cfg, capsys) -> None:
+    """推送环（offload_to_ci）遇基准不可解析的强制全量：拒绝并给出「全量交 CI」说明。"""
+    code = preflight.run_selected(cfg, force_full=True, allow_full=False, offload_to_ci=True, pytest_cmd=PASS_CMD)
+    assert code == 2
+    assert "变更基准不可解析" in capsys.readouterr().err
+
+
+def test_run_selected_push_rejects_degraded_selection(cfg, capsys) -> None:
+    """推送环遇基准不可解析：拒绝本地推送（全量交 CI 但本地无覆盖证据）。"""
+    code = preflight.run_selected(cfg, changed_from="no-such-ref", pytest_cmd=PASS_CMD, offload_to_ci=True)
+    assert code == 2
+    assert "拒绝本地推送" in capsys.readouterr().err
+
+
+def test_run_selected_full_scope_without_backend_packages(tmp_path: Path) -> None:
+    """全量档但仓里没有登记覆盖包：门禁不开启（cov_modules 保持为空，照常跑用例）。"""
+    from engkit.config import load as load_cfg
+
+    repo = tmp_path / "nb"
+    repo.mkdir()
+    (repo / "engkit.toml").write_text(
+        '[docs]\nroot = "docs"\n\n[backend]\nroot = "backend"\ngroups = ["libs"]\n'
+        'projects = ["libs/pkg_a"]\n\n[pytest]\ncwd = "backend"\n',
+        encoding="utf-8",
+    )
+    (repo / "docs").mkdir()
+    project = repo / "backend" / "libs" / "pkg_a"
+    (project / "src" / "pkg_a").mkdir(parents=True)
+    (project / "src" / "pkg_a" / "__init__.py").write_text("", encoding="utf-8")
+    (project / "pyproject.toml").write_text('[project]\nname = "pkg_a"\nversion = "0.0.0"\n', encoding="utf-8")
+    tests = project / "tests"
+    tests.mkdir()
+    (tests / "test_core.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    assert (
+        preflight.run_selected(
+            load_cfg(repo / "engkit.toml"), changed=[], force_full=True, allow_full=True, pytest_cmd=PASS_CMD
+        )
+        == 0
+    )
+
+
+def test_run_selected_push_reports_expand_offload(cfg, monkeypatch, capsys) -> None:
+    """推送环扩圈无果：缺口模块交 CI 全量回归并本地判失败（不退化全量重跑）。"""
+    selection_done = preflight.selection.Selection(
+        test_paths=("backend/libs/pkg_a/tests/core/test_core.py",),
+        cov_modules=("pkg_a",),
+        degraded=False,
+        reason="",
+        picked=1,
+        total=1,
+        projects=("libs/pkg_a",),
+    )
+    monkeypatch.setattr(preflight.selection, "build_selection", lambda *a, **k: selection_done)
+    monkeypatch.setattr(preflight, "gate_command", lambda *_a, **_k: [sys.executable, "-c", "raise SystemExit(1)"])
+    monkeypatch.setattr(preflight.coverage, "cleanup", lambda _p: None)
+    monkeypatch.setattr(preflight.selection, "expand_from_coverage", lambda *_a, **_k: ("pkg_a",))
+    monkeypatch.setattr(preflight.selection, "tests_for_modules", lambda *_a, **_k: ())
+    code = preflight.run_selected(
+        cfg,
+        changed=["backend/libs/pkg_a/src/pkg_a/util.py"],
+        pytest_cmd=PASS_CMD,
+        offload_to_ci=True,
+    )
+    assert code == 1
+    assert "交 CI 全量回归" in capsys.readouterr().out
+
+
+def test_scoped_step_reports_degrade_reason_and_offload(cfg, monkeypatch, capsys) -> None:
+    """定向段：退化原因与「无可推导定向用例」都要显式打印（不静默跳过）。"""
+    preview = preflight.selection.Selection(
+        test_paths=(),
+        cov_modules=(),
+        degraded=True,
+        reason="基础模块命中阈值 ⇒ 全量",
+        picked=0,
+        total=5,
+        projects=("libs/pkg_a",),
+        ci_offload=("pkg_a：本地选中 0/5，其余 5 个测试文件交 CI 全量回归",),
+    )
+    monkeypatch.setattr(preflight.selection, "build_selection", lambda *a, **k: preview)
+    failures: list[str] = []
+    budget = preflight.Budget(step_seconds=30, total_seconds=30)
+    preflight._run_scoped_step(
+        cfg, budget, failures, jobs="auto", no_cov=False, changes=["backend/libs/pkg_a/src/pkg_a/util.py"]
+    )
+    printed = capsys.readouterr().out
+    assert "退化：基础模块命中阈值 ⇒ 全量" in printed
+    assert "无可推导的本地定向用例" in printed
+    assert failures == []

@@ -519,3 +519,24 @@ def test_resolve_jobs_single_source(cfg) -> None:
 
     unset = dataclasses.replace(cfg, pytest=dataclasses.replace(cfg.pytest, jobs=""))
     assert cli._resolve_jobs(argparse.Namespace(jobs=None), unset) == "auto"
+
+
+def test_base_frontend_base_dispatch(repo: Path, capsys) -> None:
+    """`base frontend-base` 分派到前端基类校验（自检即绿）。"""
+    assert cli.main(["base", "frontend-base", "--root", str(repo), "--self-test"]) == 0
+
+
+def test_base_test_structure_dispatch(build_repo, capsys) -> None:
+    """`base test-structure` 分派到用例结构护栏（规则齐备时自检即绿）。"""
+    from conftest import BASE_CONFIG
+
+    root = build_repo(
+        config=BASE_CONFIG
+        + "\n[rules.test_structure]\n"
+        + 'scan_targets = ["backend"]\n'
+        + 'case_module = "backend/case.py"\n'
+        + 'driver_file = "backend/plugin.py"\n'
+        + 'middle_layer = ["backend/middle.py"]\n'
+        + 'service_roots = ["backend/services"]\n'
+    )
+    assert cli.main(["base", "test-structure", "--root", str(root), "--self-test"]) == 0

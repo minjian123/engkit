@@ -196,3 +196,30 @@ def test_push_explicit_remote_and_branch(git_repo: Path, cfg, tmp_path: Path) ->
         text=True,
     ).stdout.strip()
     assert push.run_push(cfg, remote="origin", branch=branch, jobs="auto") == 0
+
+
+def test_serial_reason_invalid_jobs_passes_through(monkeypatch) -> None:
+    """非法 --jobs 由 run_preflight 统一报错，串行判定直接放行（不二次拦截）。"""
+
+    def boom(_jobs: str) -> list[str]:
+        raise ValueError("非法档位")
+
+    monkeypatch.setattr(push.preflight, "jobs_args", boom)
+    assert push.serial_reason("weird") == ""
+
+
+def test_push_timeout_returns_one(git_repo: Path, cfg, tmp_path: Path, monkeypatch, capsys) -> None:
+    """git push 触及硬上限：报错并返回 1（不再重试、不放宽上限）。"""
+    _remote(git_repo, tmp_path)
+    _commit(git_repo, "docs/项目/记录.md")
+    monkeypatch.setattr(push.preflight, "run_preflight", lambda *_a, **_k: 0)
+    real_run = subprocess.run
+
+    def fake_run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and len(cmd) > 1 and cmd[0] == "git" and cmd[1] == "push":
+            raise subprocess.TimeoutExpired(cmd="git push", timeout=1.0)
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert push.run_push(cfg, jobs="auto") == 1
+    assert "拒绝推送" in capsys.readouterr().out

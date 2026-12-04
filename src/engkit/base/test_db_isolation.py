@@ -683,7 +683,7 @@ class _Scanner(ast.NodeVisitor):
         targets: list[ast.expr] = []
         if isinstance(node, ast.Assign):
             targets = list(node.targets)
-        elif isinstance(node, ast.AnnAssign):
+        elif isinstance(node, ast.AnnAssign):  # pragma: no branch - 调用点只传 Assign / AnnAssign / Call
             targets = [node.target]
         for target in targets:
             if isinstance(target, ast.Attribute) and target.attr in self.rule.substitution_calls:

@@ -202,3 +202,23 @@ def test_config_eol_defaults(tmp_path: Path) -> None:
     cfg = load(root / "engkit.toml")
     assert cfg.eol.skip_prefixes == ()
     assert cfg.eol.include_suffixes == ()
+
+
+def test_staged_files_without_git(tmp_path: Path) -> None:
+    """无 git 仓库时暂存清单为空（钩子在非仓目录被误调也不炸）。"""
+    assert eol.staged_files(tmp_path / "missing") == []
+
+
+def test_fix_staged_filters_and_rewrites(eol_repo: Path) -> None:
+    """暂存自愈：范围内的 CRLF 改回 LF 并重新暂存；范围外与本就 LF 的一律不动。"""
+    (eol_repo / "changed.md").write_bytes(b"# changed\r\n")
+    (eol_repo / "clean.md").write_bytes(b"# clean\n")
+    (eol_repo / "skip.bin").write_bytes(b"A\r\n")
+    _git(eol_repo, "add", "-A")
+
+    fixed = eol.fix_staged(eol_repo, EolConfig(skip_prefixes=("skip",)))
+
+    assert fixed == ["changed.md"]
+    assert (eol_repo / "changed.md").read_bytes() == b"# changed\n"
+    assert (eol_repo / "skip.bin").read_bytes() == b"A\r\n"
+    assert (eol_repo / "clean.md").read_bytes() == b"# clean\n"

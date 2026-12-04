@@ -188,3 +188,9 @@ def test_eol_fix_staged_only_touches_staged(eol_repo: Path, capsys: pytest.Captu
     assert (eol_repo / "bad.md").read_bytes() == b"# bad\nchanged\n"
     assert "已把 1 个暂存文件改回 LF" in capsys.readouterr().out
     assert (eol_repo / "keep.bat").read_bytes() == b"@echo off\r\nrem changed\r\n"
+
+
+def test_eol_fix_staged_without_changes(eol_repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """无暂存改动时 `--fix-staged` 不改任何文件、也不打印修正条数（提交钩子日常路径）。"""
+    assert cli.main(["eol", "--root", str(eol_repo), "--fix-staged", "--quiet"]) == 0
+    assert "已把" not in capsys.readouterr().out

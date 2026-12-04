@@ -422,6 +422,8 @@ def test_p5_state_write_variants(tmp_path: Path) -> None:
     assert hits("def test_a(other):\n    other.clear()\n") == []
     assert hits("def test_a():\n    setattr()\n") == []
     assert hits("def test_a(monkeypatch, obj):\n    monkeypatch.delattr(obj, 'x')\n") == []
+    # 解包赋值（目标不是单个名字）：不登记自有应用，也不影响后续判定
+    assert hits("def test_a():\n    a, b = build_own_app()\n    app.state.x = 1\n") == ["P5"]
 
     scanner = test_premises._Scanner("svc/tests/test_x.py", rule, [])
     assert not scanner._is_state_container("")

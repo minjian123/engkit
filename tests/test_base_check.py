@@ -715,3 +715,24 @@ def test_docs_status_incremental_scope(tmp_path: Path, capsys: pytest.CaptureFix
     assert docs_status.run(cfg, stage="03_阶段", all_stages=False, strict=False, files_from=str(changed)) == 0
     # 清单不可读 → 2
     assert docs_status.run(cfg, stage="", all_stages=False, strict=False, files_from=str(tmp_path / "x.txt")) == 2
+
+
+def test_iter_base_files_skips_missing_and_pruned(tmp_path: Path) -> None:
+    """平台源码面只收存在的目录、剪枝缓存目录（父类解析用，不参与清单对账）。"""
+    import dataclasses
+
+    from tests.base_fixtures import config as make_config
+    from tests.base_fixtures import write
+
+    write(
+        tmp_path,
+        {
+            "vendor/base/pkg/mod.py": "class BaseX: pass\n",
+            "vendor/base/__pycache__/skip.py": "class Cached: pass\n",
+        },
+    )
+    rule = dataclasses.replace(
+        make_config(tmp_path).backend_base_rules, base_source_dirs=("vendor/base", "vendor/none")
+    )
+    files = backend_base.iter_base_files(make_config(tmp_path), rule)
+    assert [path.name for path in files] == ["mod.py"]
