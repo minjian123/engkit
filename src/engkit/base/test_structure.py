@@ -411,9 +411,9 @@ def self_test(rule: TestStructureRules) -> int:
         case_module=rule.case_module,
         driver_file=rule.driver_file,
         capability_bases=rule.capability_bases,
-        service_roots=("backend/services",),
+        service_roots=("backend/svc",),
     )
-    hits = scan_test_file("backend/services/platform/tests/test_demo.py", ast.parse(service), service_rule, known)
+    hits = scan_test_file("backend/svc/platform/tests/test_demo.py", ast.parse(service), service_rule, known)
     flag = "OK" if [hit.code for hit in hits] == [S5] else "FAIL"
     bad += flag == "FAIL"
     out(f"  [{flag}] 服务用例直连能力层：期望 [S5]，实得 {[hit.code for hit in hits]}")

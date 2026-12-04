@@ -895,7 +895,7 @@ def batch_services(batch: list[str]) -> str:
         batch: 该批目标。
 
     Returns:
-        str: 形如 `platform/notification/libs-bms_core`；空批返回 `—`。
+        str: 形如 `platform/notification/libs-core`；空批返回 `—`。
     """
     counts: dict[str, int] = {}
     for path in batch:
@@ -1218,6 +1218,15 @@ def run_selected(
 
     test_paths = list(result.test_paths)
     cov_modules = list(result.cov_modules)
+    if cov and not cov_modules and (force_full or result.degraded):
+        # 全量档（CI 手工触发无变更基准 / 基准不可解析）没有变更文件可推导模块，
+        # 门禁范围回落到仓登记的覆盖包清单——否则全量档既不采集也不判定，
+        # 基座包会长期没有覆盖率门禁（2026-12-04 B6 实测：CI 手工触发下
+        # `cov_modules` 恒空、`--cov-fail-under 100` 被忽略）。
+        packages = list(cfg.backend.coverage_packages) if cfg.backend is not None else []
+        if packages:
+            cov_modules = packages
+            out(f"[test-selection] 全量档：覆盖率门禁范围回落到仓登记覆盖包（{len(packages)} 个）")
     cov_enabled = cov and bool(cov_modules)
     data_file = (cfg.root / cfg.coverage.data_file).resolve()
     report = (cfg.root / report_path).resolve() if report_path else coverage.report_path(data_file)

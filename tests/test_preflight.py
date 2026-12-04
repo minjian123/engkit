@@ -278,6 +278,35 @@ def test_run_selected_no_backend(tmp_path: Path) -> None:
     assert preflight.run_selected(load(repo / "engkit.toml"), changed=[]) == 1
 
 
+def test_run_selected_full_scope_falls_back_to_coverage_packages(cfg, monkeypatch, capsys) -> None:
+    """全量档（无变更基准）门禁范围回落到仓登记覆盖包，否则基座包长期无门禁。"""
+    seen: dict[str, tuple[str, ...]] = {}
+
+    def gate(config, data_file, report, modules, fail_under):
+        seen["modules"] = tuple(modules)
+        return [sys.executable, "-c", "raise SystemExit(0)"]
+
+    monkeypatch.setattr(preflight, "gate_command", gate)
+    code = preflight.run_selected(cfg, changed=[], force_full=True, allow_full=True, pytest_cmd=PASS_CMD)
+    assert code == 0
+    assert seen["modules"] == ("pkg_a", "svc")
+    assert "回落到仓登记覆盖包" in capsys.readouterr().out
+
+
+def test_run_selected_changed_scope_not_widened(cfg, monkeypatch) -> None:
+    """有变更时门禁范围仍按变更模块收敛（不因新兜底逻辑放大到全包）。"""
+    seen: dict[str, tuple[str, ...]] = {}
+
+    def gate(config, data_file, report, modules, fail_under):
+        seen["modules"] = tuple(modules)
+        return [sys.executable, "-c", "raise SystemExit(0)"]
+
+    monkeypatch.setattr(preflight, "gate_command", gate)
+    code = preflight.run_selected(cfg, changed=["backend/libs/pkg_a/src/pkg_a/util.py"], pytest_cmd=PASS_CMD)
+    assert code == 0
+    assert "svc" not in seen["modules"]
+
+
 def test_run_selected_cov_pass(cfg, monkeypatch) -> None:
     """覆盖率门禁通过即返回 0。"""
     monkeypatch.setattr(preflight, "gate_command", lambda *args: [sys.executable, "-c", "raise SystemExit(0)"])

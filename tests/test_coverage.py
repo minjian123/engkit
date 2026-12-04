@@ -141,6 +141,43 @@ def test_filtered_totals() -> None:
     assert coverage.filtered_totals({"files": {}}, ()).percent == 0.0
 
 
+def test_filtered_totals_pending_exemption() -> None:
+    """待补清单命中且有缺口的模块只回报、不计入判定；未登记的照常判缺口。"""
+    payload = {
+        "files": {
+            "a/src/pkg/pending.py": {
+                "summary": {"missing_lines": 3, "num_partial_branches": 1, "num_statements": 4, "covered_lines": 1},
+                "missing_lines": [1, 2, 3],
+                "missing_branches": [[4, 6]],
+            },
+            "a/src/pkg/ok.py": {
+                "summary": {"missing_lines": 0, "num_partial_branches": 0, "num_statements": 2, "covered_lines": 2}
+            },
+        }
+    }
+    exempt = coverage.filtered_totals(payload, ("pkg",), (), ("pkg.pending",))
+    assert exempt.pending == ("pkg.pending",)
+    assert exempt.files == 1
+    assert exempt.missing_lines == 0
+    assert exempt.partial_branches == 0
+    assert exempt.passed is True
+    strict = coverage.filtered_totals(payload, ("pkg",))
+    assert strict.pending == ()
+    assert strict.passed is False
+    assert strict.missing_modules == ("pkg.pending",)
+
+
+def test_check_pending_module_warns_but_passes(tmp_path: Path, capsys) -> None:
+    """模块级门禁读待补清单：命中者只告警不阻断（不再出现「改动行豁免、包级必红」）。"""
+    root = tmp_path / "repo"
+    data = _make_module_data(root / ".coverage", root, "src/pkg/gap.py", complete=False, suffix="1")
+    code = coverage.check(data, root / "report.json", ("pkg",), pending=("pkg.gap",))
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "待补模块（已登记豁免，只告警不阻断）：1 个" in captured.err
+    assert "pkg.gap" in captured.err
+
+
 def test_check_pass(tmp_path: Path, capsys) -> None:
     """覆盖率达标的通过路径（打印度量行）。"""
     base = tmp_path / ".coverage"

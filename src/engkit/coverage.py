@@ -108,6 +108,8 @@ class Totals:
         percent: 行 + 分支合并百分比（0~100）。
         missing_modules: 存在缺行 / 缺分支的模块名（供扩圈）。
         gaps: 逐模块缺口明细（未达标时逐条打印，便于直接定位）。
+        pending: 命中待补清单、按豁免**只告警不阻断**的模块名（不计入
+            `files` / `missing_lines` / `partial_branches`）。
     """
 
     files: int
@@ -116,6 +118,7 @@ class Totals:
     percent: float
     missing_modules: tuple[str, ...]
     gaps: tuple[ModuleGap, ...] = ()
+    pending: tuple[str, ...] = ()
 
     @property
     def passed(self) -> bool:
@@ -398,6 +401,7 @@ def filtered_totals(
     payload: Any,
     modules: tuple[str, ...] | list[str],
     paths: tuple[str, ...] | list[str] = (),
+    pending: tuple[str, ...] = (),
 ) -> Totals:
     """按门禁范围汇总覆盖率。
 
@@ -405,6 +409,8 @@ def filtered_totals(
         payload: `export_json` 的报告内容。
         modules: 门禁范围模块（空表示不限）。
         paths: 门禁范围文件（仓根相对；空表示不限）。与 `modules` 取并集。
+        pending: 待补模块清单（命中且有缺口者**整体跳过**，只在 `Totals.pending`
+            里回报，不计入判定）。
 
     Returns:
         Totals: 汇总结果。
@@ -417,13 +423,19 @@ def filtered_totals(
     statements = 0
     missing_modules: list[str] = []
     gaps: list[ModuleGap] = []
+    exempted: list[str] = []
     for path, entry in files.items():
         if not _in_scope(str(path), modules, paths):
             continue
         summary = entry.get("summary") or {}
-        matched += 1
         lines_missing = int(summary.get("missing_lines") or 0)
         branches_partial = int(summary.get("num_partial_branches") or 0)
+        if (lines_missing or branches_partial) and _is_pending(str(path), pending):
+            # 待补模块（缺口已登记、归口后续立项补齐）：只告警不阻断，
+            # 既不计缺行也不计入分母——否则「登记豁免」与「门禁通过」互相矛盾。
+            exempted.append(module_name(str(path)))
+            continue
+        matched += 1
         missing_lines += lines_missing
         partial += branches_partial
         statements += int(summary.get("num_statements") or 0)
@@ -446,6 +458,7 @@ def filtered_totals(
         percent=percent,
         missing_modules=tuple(missing_modules),
         gaps=tuple(gaps),
+        pending=tuple(exempted),
     )
 
 
@@ -564,6 +577,7 @@ def write_gaps(
             "missing_lines": totals.missing_lines,
             "partial_branches": totals.partial_branches,
             "percent": round(totals.percent, 2),
+            "pending": list(totals.pending),
         },
         "files": [
             {
@@ -594,6 +608,7 @@ def check(
     quiet: bool = False,
     paths: tuple[str, ...] | list[str] | None = None,
     gaps_out: Path | None = None,
+    pending: tuple[str, ...] = (),
 ) -> int:
     """合并 → 导出 → 判定。
 
@@ -607,6 +622,9 @@ def check(
             `None` 表示不按文件过滤；**空清单**表示「批量查但本次没有文件」，按「无可判文件」放行，
             不退化成判全仓（否则把无关模块的缺口误当成本次改动的缺口）。
         gaps_out: 缺口明细落点（人读文本；同目录另写 `gaps.json`）；None 表示不落盘。
+        pending: 待补模块清单（仓侧登记，命中且有缺口者只告警不阻断）。
+            与改动行口径（`check_changed`）共用同一份清单，避免「改动行豁免、
+            模块级必红」两套结论。
 
     Returns:
         int: 退出码（0 达标 / 1 未达标）。
@@ -632,20 +650,30 @@ def check(
         if gaps_out is not None:
             write_gaps(gaps_out, Totals(0, 0, 0, 0.0, ()), (), ignored, "\n".join(lines))
         return 0
-    totals = filtered_totals(payload, module_tuple, targets)
+    totals = filtered_totals(payload, module_tuple, targets, pending)
     entries = file_gaps(payload, targets)
     missing = tuple(entry for entry in entries if entry.status == TARGET_MISSING)
     if not quiet:
         print(describe(totals))
-    if totals.files == 0 and not targets:
+    if totals.files == 0 and not targets and not totals.pending:
         print(f"[coverage] 门禁范围未匹配到任何文件：{'、'.join(module_tuple) or '（全部）'}", file=sys.stderr)
         return 1
     lines: list[str] = []
     if entries:
         lines.extend(_target_summary(entries, ignored))
+    if totals.pending:
+        # 待补模块（仓侧登记、归口后续立项）：**只告警不阻断**，但必须显式列出——
+        # 静默豁免会让「清单只减不增」失去执行抓手。
+        lines.append(
+            f"[coverage] 待补模块（已登记豁免，只告警不阻断）：{len(totals.pending)} 个"
+            f"（{'、'.join(totals.pending[:10])}{'…' if len(totals.pending) > 10 else ''}）"
+        )
     if fail_under >= 100:
-        failed = not totals.passed or bool(missing)
-        if not totals.passed and not entries:
+        # 「范围内文件全被豁免」（分母为 0 但有豁免命中）视为达标：
+        # 此时不存在「应判而未判」的文件，判红只是因为 `passed` 要求分母非零。
+        passed = totals.passed or (totals.files == 0 and bool(totals.pending))
+        failed = not passed or bool(missing)
+        if not passed and not entries:
             lines.append(
                 f"[coverage] 未达标：缺行 {totals.missing_lines} / 缺分支 {totals.partial_branches}"
                 f"（{'、'.join(totals.missing_modules[:10])}）"
@@ -657,7 +685,7 @@ def check(
                 if gap.branches:
                     parts.append(f"缺分支 {len(gap.branches)}（{_clip(gap.branches)}）")
                 lines.append(f"[coverage]   {gap.module}: {'，'.join(parts)}")
-        elif not totals.passed:
+        elif not passed:
             lines.append(
                 f"[coverage] 未达标：缺行 {totals.missing_lines} / 缺分支 {totals.partial_branches}（逐文件明细见上）"
             )
@@ -738,7 +766,7 @@ def statements_of(payload: Any, relative: str) -> tuple[set[int], set[int]] | No
 def read_pending_modules(path: Path) -> tuple[str, ...]:
     """读取「待补覆盖率模块」登记清单。
 
-    登记的是点分模块名（如 `bms_core.db.bootstrap`）；清单只减不增——补齐用例后逐条删除。
+    登记的是点分模块名（如 `pkg.db.bootstrap`）；清单只减不增——补齐用例后逐条删除。
     文件缺失 / 非法时按空清单处理（不阻断，避免清单笔误把门禁打挂）。
 
     Args:

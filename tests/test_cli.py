@@ -432,12 +432,12 @@ def test_docs_scope_files_from(build_repo, capsys) -> None:
 
 
 def test_coverage_changed_cli(repo: Path, monkeypatch, capsys) -> None:
-    """`coverage-changed` 分派：清单从标准输入读、`--clean` 先清旧数据。"""
+    """`coverage-changed` 分派：清单从标准输入读、`--clean` 先清旧数据、待补清单透传。"""
     seen: dict[str, object] = {}
     cleaned: list[Path] = []
 
-    def fake_check_changed(root, data_file, out, files, *, quiet=False):
-        seen.update(root=root, data_file=data_file, out=out, files=files, quiet=quiet)
+    def fake_check_changed(root, data_file, out, files, *, quiet=False, pending=()):
+        seen.update(root=root, data_file=data_file, out=out, files=files, quiet=quiet, pending=pending)
         return 0
 
     monkeypatch.setattr(cli.coverage, "check_changed", fake_check_changed)
@@ -447,6 +447,7 @@ def test_coverage_changed_cli(repo: Path, monkeypatch, capsys) -> None:
     assert cli.main(argv) == 0
     assert seen["files"] == ("a.py", "b.py")
     assert seen["quiet"] is False
+    assert seen["pending"] == ()
     assert cleaned
 
 

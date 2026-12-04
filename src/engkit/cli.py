@@ -647,6 +647,11 @@ def _cmd_coverage(args: argparse.Namespace) -> int:
             error(f"[coverage] 取不到 git 变更（基准 {args.files_from_git!r} 不可用）")
             return 2
         paths = (*(paths or ()), *collected)
+    cfg = _load(args)
+    pending_path = Path(cfg.root) / cfg.coverage.pending_modules if cfg.coverage.pending_modules else None
+    # 模块级 / 全量口径同样读待补清单：否则「改动行豁免、包级必红」两套结论互相打架
+    # （2026-12-04 B6 实测：平台服务子流水线会因已登记的 4 条缺口整体失败）。
+    pending = coverage.read_pending_modules(pending_path) if pending_path is not None else ()
     try:
         return coverage.check(
             data_file,
@@ -656,6 +661,7 @@ def _cmd_coverage(args: argparse.Namespace) -> int:
             quiet=args.quiet,
             paths=paths,
             gaps_out=Path(args.gaps_out).resolve() if args.gaps_out else None,
+            pending=pending,
         )
     except RuntimeError as exc:
         error(f"[coverage] {exc}")
