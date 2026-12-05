@@ -222,6 +222,26 @@ def test_coverage_reads_pending_modules_from_config(build_repo, monkeypatch, cap
     assert seen["pending"] == ("pkg.gap",)
 
 
+def test_coverage_merges_unit_excludes_into_pending(build_repo, monkeypatch) -> None:
+    """`[backend].unit_coverage_excludes`（集成档专属模块）并入豁免清单，只说明不阻断。"""
+    from conftest import BASE_CONFIG
+
+    config = BASE_CONFIG.replace(
+        "[backend]",
+        '[backend]\nunit_coverage_excludes = ["libs.pkg.gap", "libs.pkg.migrate"]',
+    )
+    root = build_repo(config=config)
+    seen: dict[str, tuple[str, ...]] = {}
+
+    def fake_check(data_file, out, modules=(), **kwargs):
+        seen["pending"] = tuple(kwargs.get("pending") or ())
+        return 0
+
+    monkeypatch.setattr(cli.coverage, "check", fake_check)
+    assert cli.main(["coverage", "--root", str(root), "--data-file", "d", "--out", "o"]) == 0
+    assert seen["pending"] == ("libs.pkg.gap", "libs.pkg.migrate")
+
+
 def test_coverage_files_from_missing_file(tmp_path: Path, capsys) -> None:
     """清单文件不可读即返回 2（不静默按空清单放行）。"""
     code = cli.main(

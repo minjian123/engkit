@@ -92,6 +92,8 @@ class BackendConfig:
         test_prefix: 测试文件名前缀。
         projects: 全量档工程范围（相对后端根；供「新增工程必登记」对账）。
         coverage_packages: 全量档覆盖率采集范围（顶层包名）。
+        unit_coverage_excludes: 单元档判不了的模块（集成档 / 方言档专属）——全量档门禁
+            按此清单豁免，命中只说明不阻断。
     """
 
     root: str
@@ -99,6 +101,7 @@ class BackendConfig:
     test_prefix: str = "test_"
     projects: tuple[str, ...] = ()
     coverage_packages: tuple[str, ...] = ()
+    unit_coverage_excludes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2387,13 +2390,18 @@ def parse(raw: dict[str, Any], path: Path) -> Config:
     backend: BackendConfig | None = None
     if "backend" in raw:
         backend_table = _table(raw, "backend", "backend")
-        _check_keys(backend_table, ("root", "groups", "test_prefix", "projects", "coverage_packages"), "backend")
+        _check_keys(
+            backend_table,
+            ("root", "groups", "test_prefix", "projects", "coverage_packages", "unit_coverage_excludes"),
+            "backend",
+        )
         backend = BackendConfig(
             root=_string(backend_table, "root", "backend"),
             groups=_strings(backend_table, "groups", "backend", ("libs", "services")),
             test_prefix=_string(backend_table, "test_prefix", "backend", "test_"),
             projects=_strings(backend_table, "projects", "backend"),
             coverage_packages=_strings(backend_table, "coverage_packages", "backend"),
+            unit_coverage_excludes=_strings(backend_table, "unit_coverage_excludes", "backend"),
         )
 
     frontend: FrontendConfig | None = None
