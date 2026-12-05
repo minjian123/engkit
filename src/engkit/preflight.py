@@ -854,27 +854,25 @@ def pack_paths(paths: list[str], budget: int = DEFAULT_ARGV_BUDGET, *, round_rob
     return batches
 
 
-def _pack_batches(targets: list[str], budget: int) -> list[list[str]]:
-    """定向档装箱：优先轮转，碎片化超出「顺序批数 +1」时回退顺序装箱。
+def _pack_service_batches(targets: list[str], budget: int) -> list[list[str]]:
+    """按服务分桶后各自装箱：**绝不把两个服务的目标拼进同一批**。
+
+    为什么必须按服务切：各服务的 `tests/__init__.py` 会让根级同名模块（`test_main.py` 等）在
+    同一个 pytest 进程里互相遮蔽——后收集的那份会串到先导入的用例体上（2026-12-05 CI 实测：
+    identity / notification 的探针用例实际跑的是 report 的用例体、断言取到 report 的响应体）。
+    按服务切批等于给每个服务一个独立进程，与《测试规范》「服务套件分服务单独跑」一致。
 
     Args:
         targets: 目录折叠后的目标（相对 pytest 工作目录）。
         budget: 单批字符预算。
 
     Returns:
-        list[list[str]]: 分批结果（目标集合与输入等价）。
+        list[list[str]]: 分批结果（桶按字符总量降序、桶内保序；目标集合与输入等价）。
     """
-    sequential = pack_paths(targets, budget)
-    rotated = pack_paths(targets, budget, round_robin=True)
-    if len(rotated) <= len(sequential) + 1:
-        if len(rotated) > len(sequential):
-            out(
-                f"[test-selection] 轮转装箱：{len(rotated)} 批（顺序装箱 {len(sequential)} 批，"
-                f"碎片化 +1 在允许上限内；写热点已分散）"
-            )
-        return rotated
-    out(f"[test-selection] 轮转装箱碎片化过多（{len(rotated)} 批 > 顺序 {len(sequential)} 批 + 1） ⇒ 回退顺序装箱")
-    return sequential
+    batches: list[list[str]] = []
+    for bucket in bucket_by_service(targets):
+        batches.extend(pack_paths(bucket, budget))
+    return batches
 
 
 def batch_counts(lines: list[str]) -> tuple[int, int, int]:
@@ -1262,7 +1260,7 @@ def run_selected(
         if cov_enabled:
             coverage.cleanup(data_file)
         targets = collapse_to_dirs(workdir, test_paths, threshold=cfg.guard.dir_test_threshold)
-        batches = _pack_batches(targets, cfg.pytest.argv_budget)
+        batches = _pack_service_batches(targets, cfg.pytest.argv_budget)
         out(f"\n[test-selection] 第 {rounds} 轮：{len(test_paths)} 个测试文件（{len(batches)} 批）")
         if len(targets) != len(test_paths):
             out(f"[test-selection] 目录聚合：{len(test_paths)} 个文件 → {len(targets)} 个目标")

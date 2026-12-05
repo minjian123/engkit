@@ -82,38 +82,33 @@ def test_pack_paths_sequential_stays_default() -> None:
     assert preflight.pack_paths([], 6) == []
 
 
-def test_pack_batches_prefers_rotation(monkeypatch) -> None:
-    """轮转批数在「顺序 +1」以内 ⇒ 采用轮转；同数不打印碎片化说明。"""
+def test_pack_service_batches_never_mix_services() -> None:
+    """不同服务的目标绝不拼进同一批（同名模块会在一个 pytest 进程里互相遮蔽）。"""
+    targets = ["libs/a/tests/x.py", "services/b/tests/y.py", "services/b/tests/z.py"]
 
-    def fake(paths, budget=preflight.DEFAULT_ARGV_BUDGET, *, round_robin=False):
-        return [["a"], ["b"]] if round_robin else [["a", "b"]]
+    batches = preflight._pack_service_batches(targets, 6000)
 
-    monkeypatch.setattr(preflight, "pack_paths", fake)
-    assert preflight._pack_batches(["a", "b"], 10) == [["a"], ["b"]]
-
-
-def test_pack_batches_notes_fragmentation_within_limit(monkeypatch, capsys) -> None:
-    """轮转比顺序多一批（碎片化 +1，允许上限内）⇒ 采用轮转并说明原因。"""
-
-    def fake(paths, budget=preflight.DEFAULT_ARGV_BUDGET, *, round_robin=False):
-        return [["a"], ["b"], ["c"]] if round_robin else [["a", "b"], ["c"]]
-
-    monkeypatch.setattr(preflight, "pack_paths", fake)
-    assert preflight._pack_batches(["a", "b", "c"], 10) == [["a"], ["b"], ["c"]]
-    assert "碎片化 +1" in capsys.readouterr().out
+    assert len(batches) == 2
+    for batch in batches:
+        prefixes = {target.split("/", 1)[0] for target in batch}
+        assert len(prefixes) == 1
+    flattened = [target for batch in batches for target in batch]
+    assert sorted(flattened) == sorted(targets)
 
 
-def test_pack_batches_falls_back_when_rotation_fragments(monkeypatch, capsys) -> None:
-    """轮转碎片化超过「顺序 +1」⇒ 回退顺序装箱（批数不增）。"""
+def test_pack_service_batches_splits_by_budget_inside_one_service() -> None:
+    """单个服务内仍按字符预算拆批；批次集合与输入等价。"""
+    targets = [f"services/s/tests/test_{index}.py" for index in range(6)]
 
-    def fake(paths, budget=preflight.DEFAULT_ARGV_BUDGET, *, round_robin=False):
-        return [["a"], ["b"], ["c"], ["d"]] if round_robin else [["a", "b", "c", "d"]]
+    batches = preflight._pack_service_batches(targets, 60)
 
-    monkeypatch.setattr(preflight, "pack_paths", fake)
-    assert preflight._pack_batches(["a", "b", "c", "d"], 10) == [["a", "b", "c", "d"]]
-    assert "回退顺序装箱" in capsys.readouterr().out
+    assert len(batches) > 1
+    for batch in batches:
+        assert sum(len(target) + 1 for target in batch) <= 60
+    flattened = [target for batch in batches for target in batch]
+    assert sorted(flattened) == sorted(targets)
 
 
-def test_pack_batches_empty_input() -> None:
+def test_pack_service_batches_empty_input() -> None:
     """空输入 ⇒ 空批次（不新开批）。"""
-    assert preflight._pack_batches([], 6000) == []
+    assert preflight._pack_service_batches([], 6000) == []
