@@ -242,6 +242,50 @@ def test_coverage_merges_unit_excludes_into_pending(build_repo, monkeypatch) -> 
     assert seen["pending"] == ("libs.pkg.gap", "libs.pkg.migrate")
 
 
+def test_coverage_warns_dangling_registrations(build_repo, monkeypatch, capsys) -> None:
+    """悬空登记（清单模块已无源文件）打印告警，不改变门禁结论。"""
+    from conftest import BASE_CONFIG
+
+    config = BASE_CONFIG.replace(
+        "[backend]",
+        '[backend]\nunit_coverage_excludes = ["pkg_a.gone", "pkg_a.util"]',
+    )
+    root = build_repo(config=config)
+
+    def fake_check(data_file, out, modules=(), **kwargs):
+        return 0
+
+    monkeypatch.setattr(cli.coverage, "check", fake_check)
+    assert cli.main(["coverage", "--root", str(root), "--data-file", "d", "--out", "o"]) == 0
+    err = capsys.readouterr().err
+    assert "登记悬空" in err
+    assert "pkg_a.gone" in err
+    assert "pkg_a.util" not in err
+
+
+def test_coverage_no_dangling_warning(build_repo, monkeypatch, capsys) -> None:
+    """清单条目都还有源文件时不打印悬空告警。"""
+    from conftest import BASE_CONFIG
+
+    config = BASE_CONFIG.replace("[backend]", '[backend]\nunit_coverage_excludes = ["pkg_a.util"]')
+    root = build_repo(config=config)
+    monkeypatch.setattr(cli.coverage, "check", lambda *args, **kwargs: 0)
+    assert cli.main(["coverage", "--root", str(root), "--data-file", "d", "--out", "o"]) == 0
+    assert "登记悬空" not in capsys.readouterr().err
+
+
+def test_coverage_changed_warns_dangling(build_repo, monkeypatch, capsys) -> None:
+    """改动行门禁同样读待补清单：悬空条目打印告警。"""
+    from conftest import BASE_CONFIG
+
+    config = BASE_CONFIG.replace("[coverage]", '[coverage]\npending_modules = "pending.json"')
+    root = build_repo(config=config, files={"pending.json": '{"entries": [{"module": "pkg_a.gone"}]}'})
+    monkeypatch.setattr(cli.coverage, "check_changed", lambda *args, **kwargs: 0)
+    monkeypatch.setattr("sys.stdin", io.StringIO("backend/libs/pkg_a/src/pkg_a/util.py\n"))
+    assert cli.main(["coverage-changed", "--root", str(root), "--data-file", "d", "--out", "o"]) == 0
+    assert "登记悬空" in capsys.readouterr().err
+
+
 def test_coverage_files_from_missing_file(tmp_path: Path, capsys) -> None:
     """清单文件不可读即返回 2（不静默按空清单放行）。"""
     code = cli.main(

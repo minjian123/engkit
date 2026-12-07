@@ -364,3 +364,43 @@ def test_config_depth(cfg, build_repo) -> None:
     bad = build_repo(config=config.replace('"direct"', '"deep"'))
     with pytest.raises(ConfigError, match=r"selection\.depth"):
         load(bad / "engkit.toml")
+
+
+def test_module_present_variants(cfg) -> None:
+    """模块存在性反查：叶子模块、包根、已删模块与非包模块。"""
+    projects = selection.discover_projects(cfg)
+    assert selection.module_present(cfg, projects, "pkg_a.util") is True
+    assert selection.module_present(cfg, projects, "pkg_a") is True
+    assert selection.module_present(cfg, projects, "pkg_a.gone") is False
+    assert selection.module_present(cfg, projects, "other.util") is False
+
+
+def test_cov_modules_skip_deleted_module(cfg, repo: Path) -> None:
+    """删除语义：已无源文件的模块不进覆盖率目标，并显式说明（改名 / 移动同理）。"""
+    target = "backend/libs/pkg_a/src/pkg_a/util.py"
+    assert "pkg_a.util" in _selection(cfg, [target]).cov_modules
+    (repo / target).unlink()
+    result = _selection(cfg, [target])
+    assert "pkg_a.util" not in result.cov_modules
+    assert any("模块已删除，跳过覆盖率门禁" in item and "pkg_a.util" in item for item in result.notes)
+
+
+def test_cov_modules_keep_package_init(cfg) -> None:
+    """删除语义：包根模块的 `__init__.py` 仍在即照常作为门禁目标。"""
+    result = _selection(cfg, ["backend/libs/pkg_a/src/pkg_a/__init__.py"])
+    assert "pkg_a" in result.cov_modules
+    assert not any("模块已删除" in item for item in result.notes)
+
+
+def test_dangling_modules(cfg) -> None:
+    """悬空登记：清单里已无源文件的模块才返回；空清单与未配置后端返回空。"""
+    assert selection.dangling_modules(cfg, ()) == ()
+    assert selection.dangling_modules(cfg, ("pkg_a.util", "svc.app", "pkg_a.gone")) == ("pkg_a.gone",)
+    patched = dataclasses.replace(cfg, backend=None)
+    assert selection.dangling_modules(patched, ("pkg_a.gone",)) == ()
+
+
+def test_dangling_modules_without_projects(build_repo) -> None:
+    """悬空登记：一个工程都没发现时返回空（不因清单检测把门禁弄崩）。"""
+    root = build_repo(config='[docs]\nroot = "docs"\n[backend]\nroot = "nothing"\n')
+    assert selection.dangling_modules(load(root / "engkit.toml"), ("pkg_a.gone",)) == ()

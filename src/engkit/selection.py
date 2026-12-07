@@ -237,6 +237,53 @@ def module_of_source(rel: str, project: Project) -> str:
     return ""
 
 
+def module_present(cfg: Config, projects: tuple[Project, ...] | list[Project], module: str) -> bool:
+    """模块是否仍有源文件（`module_of_source` 的反查）。
+
+    **删除语义**：变更路径推导出的覆盖率目标模块，若磁盘上已无对应源文件
+    （删除 / 改名 / 移动 / 整包移除），就不再作为门禁目标——否则门禁会报
+    「门禁范围未匹配到任何文件」把正常重构误判成红。
+
+    Args:
+        cfg: 仓配置。
+        projects: 工程清单。
+        module: 点分模块名。
+
+    Returns:
+        bool: 还有源文件返回 True。
+    """
+    relative = module.replace(".", "/")
+    for project in projects:
+        base = cfg.root / project.src
+        if (base / f"{relative}.py").is_file() or (base / relative / "__init__.py").is_file():
+            return True
+    return False
+
+
+def dangling_modules(cfg: Config, modules: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    """登记清单里已无源文件的模块（悬空登记；调用方只告警不阻断）。
+
+    豁免（`unit_coverage_excludes`）与待补（`coverage_pending_modules.json`）都是
+    「只减不增」的清单，删模块时容易漏清；这里给一个机器抓手：清单条目对应的模块
+    已不存在即视为悬空，由门禁命令打印提示，不改变门禁结论。
+
+    Args:
+        cfg: 仓配置。
+        modules: 登记清单模块名。
+
+    Returns:
+        tuple[str, ...]: 悬空的模块名（升序；空表示无）。
+    """
+    if not modules or cfg.backend is None:
+        return ()
+    projects = discover_projects(cfg)
+    if not projects:
+        # 工程一个都没发现（配置指向不存在的目录）时无从判定存在性，
+        # 一律按「无悬空」处理——清单检测不得把门禁弄崩、也不得满屏假告警。
+        return ()
+    return tuple(sorted({module for module in modules if not module_present(cfg, projects, module)}))
+
+
 def _resolve_relative(module: str, node: ast.ImportFrom) -> str:
     """把相对导入（`from .x import y`）解析为绝对模块名前缀。
 
@@ -895,8 +942,15 @@ def build_selection(
         )
 
     cov_modules: set[str] = set()
+    removed: set[str] = set()
     for rel in changed_set:
-        cov_modules.update(_module_of_changed(rel, graph.projects, cfg.backend_extra))
+        for module in _module_of_changed(rel, graph.projects, cfg.backend_extra):
+            if module_present(cfg, graph.projects, module):
+                cov_modules.add(module)
+            else:
+                removed.add(module)
+    if removed:
+        notes.append(f"模块已删除，跳过覆盖率门禁（磁盘上已无源文件）：{'、'.join(sorted(removed))}")
 
     return Selection(
         test_paths=tuple(test_paths),

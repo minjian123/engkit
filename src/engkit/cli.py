@@ -622,6 +622,18 @@ def _read_files_from(source: str) -> tuple[str, ...]:
     return tuple(line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#"))
 
 
+def _warn_dangling(cfg: Config, modules: tuple[str, ...]) -> None:
+    """打印豁免 / 待补清单里的悬空登记（只告警不阻断）。
+
+    Args:
+        cfg: 仓配置。
+        modules: 清单模块名。
+    """
+    dangling = selection.dangling_modules(cfg, modules)
+    if dangling:
+        error(f"[coverage] 登记悬空：{'、'.join(dangling)}（模块已无源文件，请从豁免 / 待补清单清理；只告警不阻断）")
+
+
 def _cmd_coverage(args: argparse.Namespace) -> int:
     """执行覆盖率门禁。
 
@@ -657,6 +669,7 @@ def _cmd_coverage(args: argparse.Namespace) -> int:
     # 模块 1930 行缺口，9 个服务包全 100%）。它们由集成档判定，这里只说明不阻断。
     if cfg.backend is not None and cfg.backend.unit_coverage_excludes:
         pending = (*pending, *cfg.backend.unit_coverage_excludes)
+    _warn_dangling(cfg, pending)
     try:
         return coverage.check(
             data_file,
@@ -689,6 +702,7 @@ def _cmd_coverage_changed(args: argparse.Namespace) -> int:
     cfg = _load(args)
     pending_path = Path(cfg.root) / cfg.coverage.pending_modules if cfg.coverage.pending_modules else None
     pending = coverage.read_pending_modules(pending_path) if pending_path is not None else ()
+    _warn_dangling(cfg, pending)
     try:
         return coverage.check_changed(
             Path(args.root).resolve(),
