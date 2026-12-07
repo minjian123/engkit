@@ -665,7 +665,7 @@ def _cmd_coverage(args: argparse.Namespace) -> int:
     # （2026-12-04 B6 实测：平台服务子流水线会因已登记的 4 条缺口整体失败）。
     pending = coverage.read_pending_modules(pending_path) if pending_path is not None else ()
     # 单元档判不了的模块（集成档 / 方言档专属）同样按豁免处理：全量档把整个包判 100% 时，
-    # 达梦方言 / 迁移守卫 / 种子 CLI 一类路径结构上到不了（2026-12-05 CI 实测：bms_core 20 个
+    # 达梦方言 / 迁移守卫 / 种子 CLI 一类路径结构上到不了（2026-12-05 CI 实测：基座包 20 个
     # 模块 1930 行缺口，9 个服务包全 100%）。它们由集成档判定，这里只说明不阻断。
     if cfg.backend is not None and cfg.backend.unit_coverage_excludes:
         pending = (*pending, *cfg.backend.unit_coverage_excludes)
