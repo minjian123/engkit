@@ -17,3 +17,8 @@ dist/
 
 # 工作区软链（各工作区本地建立，不入库）
 bms文档
+
+# JetBrains（只放行共享配置；个人状态与模块文件不入库，模块由各 pyproject.toml 自动生成）
+.idea/*
+!.idea/.gitignore
+!.idea/inspectionProfiles/
