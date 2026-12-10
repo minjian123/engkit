@@ -234,12 +234,43 @@ def staged_files(root: Path) -> list[str]:
     return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
+def expected_endings(root: Path, paths: list[str]) -> dict[str, str]:
+    """各路径按 `.gitattributes` 应有的行尾（`lf` / `crlf`；未声明为空串）。
+
+    口径与 :func:`check` 同源：都读 `git ls-files --eol` 的属性字段，避免工具包内置扩展名表。
+
+    Args:
+        root: 仓库根目录。
+        paths: 相对仓库根的 posix 路径清单。
+
+    Returns:
+        dict[str, str]: 路径 → 期望行尾；取不到（无 git / 路径不存在）的路径不在表内。
+    """
+    if not paths:
+        return {}
+    result = _git(root, ["ls-files", "--eol", "--", *paths])
+    if result is None or result.returncode != 0:
+        return {}
+    out: dict[str, str] = {}
+    for line in result.stdout.splitlines():
+        parsed = _parse_eol_line(line)
+        if parsed is None:
+            continue
+        _worktree, expected, path = parsed
+        out[path] = expected
+    return out
+
+
 def fix_staged(root: Path, cfg: EolConfig) -> list[str]:
     """把**已暂存**文件的工作树字节改成 LF，并重新暂存（提交钩子用）。
 
     为什么需要：写侧默认值控制不住（Windows 上 `Path.write_text` / `Set-Content` / 各类编辑器
     都可能产 CRLF），但「进入提交的内容」必须恒为 LF。`.gitattributes` 的 clean 过滤器已能保证
     **只改行尾**时不污染历史，本函数进一步把工作树字节也纠正掉，使提交前门禁不必人工 `--fix`。
+
+    **约定为 CRLF 的文件（`*.bat` / `*.cmd` / `*.ps1`，见 `.gitattributes` 的 `eol=crlf`）一律不动**：
+    cmd 解析裸 LF 的多行块会报「'xxx' is not recognized as an internal or external command」，
+    把它们改成 LF 等于把双击入口改坏。
 
     只处理暂存清单内的文件，不触碰用户未暂存的改动。
 
@@ -250,9 +281,12 @@ def fix_staged(root: Path, cfg: EolConfig) -> list[str]:
     Returns:
         list[str]: 已修正并重新暂存的文件清单。
     """
+    candidates = [rel for rel in staged_files(root) if _matches(rel, cfg)]
+    expected = expected_endings(root, candidates)
     fixed: list[str] = []
-    for rel in staged_files(root):
-        if not _matches(rel, cfg):
+    for rel in candidates:
+        if expected.get(rel) != "lf":
+            # 期望 CRLF（*.bat 一类）或未声明属性：不擅自改工作树字节
             continue
         path = root / rel
         try:

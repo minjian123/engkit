@@ -222,3 +222,14 @@ def test_fix_staged_filters_and_rewrites(eol_repo: Path) -> None:
     assert (eol_repo / "changed.md").read_bytes() == b"# changed\n"
     assert (eol_repo / "skip.bin").read_bytes() == b"A\r\n"
     assert (eol_repo / "clean.md").read_bytes() == b"# clean\n"
+
+
+def test_fix_staged_keeps_crlf_expected_files(eol_repo: Path) -> None:
+    """约定为 CRLF 的文件（*.bat）不被自愈改成 LF：cmd 解析裸 LF 的多行块会直接报错。"""
+    (eol_repo / "keep.bat").write_bytes(b"@echo off\r\npause\r\n")
+    _git(eol_repo, "add", "-A")
+
+    fixed = eol.fix_staged(eol_repo, EolConfig())
+
+    assert "keep.bat" not in fixed
+    assert (eol_repo / "keep.bat").read_bytes() == b"@echo off\r\npause\r\n"
