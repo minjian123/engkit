@@ -57,7 +57,7 @@ def test_docs_scope_violation(build_repo, capsys) -> None:
     assert cli.main(["docs-scope", "--root", str(root)]) == 1
     captured = capsys.readouterr()
     assert "违规 1 处" in captured.out
-    assert "进度类字段只允许" in captured.err
+    assert "工时与排期字样不得出现在过程文档" in captured.err
 
 
 def test_docs_scope_self_test(repo: Path, capsys) -> None:

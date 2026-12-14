@@ -22,7 +22,6 @@ skip = ["docs/用户文档/"]
 [docs.scope]
 whitelist_dirs = ["规范/"]
 whitelist_files = ["规划/总体项目规划.md"]
-plan_dir_pattern = "^项目/[^/]+/计划/"
 
 [backend]
 root = "backend"
@@ -108,7 +107,7 @@ BASE_FILES: dict[str, str] = {
     "backend/ops/seed.py": "print('seed')\n",
     "docs/文档首页.md": "# 首页\n\n[规范](规范/规范.md)\n",
     "docs/规范/规范.md": '# 规范\n\n## 1. 节 <a id="sec"></a>\n',
-    "docs/项目/X/计划/01_计划.md": "# 计划\n\n工时 8h\n",
+    "docs/项目/X/计划/01_计划.md": "# 计划\n\n任务甲：待开始\n",
     "docs/项目/X/任务/01_任务/01_任务.md": "# 任务\n\n交付完成。\n",
     "frontend/packages/core/package.json": '{"name": "@mini/core", "dependencies": {}}',
     "frontend/apps/desktop/package.json": '{"name": "@mini/desktop", "dependencies": {"@mini/core": "workspace:*"}}',

@@ -49,7 +49,7 @@ def _build_parser() -> argparse.ArgumentParser:
     links = subparsers.add_parser("links", parents=[common], help="文档链接与锚点校验")
     links.add_argument("--quiet", action="store_true", help="只打印结论行")
 
-    scope = subparsers.add_parser("docs-scope", parents=[common], help="文档口径护栏（进度类字段落点）")
+    scope = subparsers.add_parser("docs-scope", parents=[common], help="文档口径护栏（工时与排期字样禁止）")
     scope.add_argument("--self-test", action="store_true", help="只跑内置判定向量")
     scope.add_argument(
         "--files-from",
@@ -396,7 +396,7 @@ def _cmd_docs_scope(args: argparse.Namespace) -> int:
         error(f"{item.file}:{item.line}: [{item.label}] {item.snippet}")
     out(f"[docs-scope] 检查 {report.files} 份文档：违规 {len(report.findings)} 处")
     if report.findings:
-        error("进度类字段只允许出现在阶段计划与总体规划；详见《计划文档规范》「排期唯一落点与边界」节")
+        error("工时与排期字样不得出现在过程文档；详见《计划文档规范》「进度唯一落点与边界」节")
         return 1
     return 0
 
@@ -415,14 +415,14 @@ def _scope_self_test(cfg: Config) -> int:
         ("合计 34.5h", True),
         ("工时台账已回写", True),
         ("剩余排期见计划", True),
-        ("M1 门禁达成", True),
         ("甘特图见计划", True),
-        ("按波次推进", True),
         ("工期偏差 20%", True),
         ("本任务交付会话管理三端点，用例 Kiwi 2195", False),
+        ("M1 门禁达成", False),
+        ("按域交付", False),
         ("恢复：RTO ≤4h、RPO ≤1h", False),
         ("版本 3.14 与 1.5 倍", False),
-        ("见《计划文档规范》「排期窗口格式」节 <!-- docs-scope:allow:引用规范原文 -->", False),
+        ("见《计划文档规范》「进度唯一落点与边界」节 <!-- docs-scope:allow:引用规范原文 -->", False),
     )
     failures: list[str] = []
     for text, expected in samples:
@@ -431,15 +431,14 @@ def _scope_self_test(cfg: Config) -> int:
             failures.append(f"{text!r}：实际 {actual}，期望 {expected}")
     whitelist_samples: tuple[tuple[str, bool], ...] = (
         ("规范/计划文档规范.md", True),
-        ("项目/06_认证与安全/计划/01_计划_认证与安全.md", True),
+        ("项目/06_认证与安全/计划/01_计划_认证与安全.md", False),
         ("项目/06_认证与安全/任务/01_认证与会话/01_认证与会话.md", False),
         ("设计/架构设计/03_架构设计_总体架构.md", False),
     )
-    if cfg.docs.scope.plan_dir_pattern:
-        for rel, expected in whitelist_samples:
-            actual = docs_scope.is_whitelisted(rel, cfg)
-            if actual != expected:
-                failures.append(f"{rel!r}：白名单判定 {actual}，期望 {expected}")
+    for rel, expected in whitelist_samples:
+        actual = docs_scope.is_whitelisted(rel, cfg)
+        if actual != expected:
+            failures.append(f"{rel!r}：白名单判定 {actual}，期望 {expected}")
     if failures:
         out("[docs-scope --self-test] 失败：")
         for item in failures:

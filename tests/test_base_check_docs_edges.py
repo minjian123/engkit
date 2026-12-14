@@ -274,10 +274,8 @@ def docs_cfg(tmp_path: Path):
     return config(tmp_path), status_stage(tmp_path)
 
 
-def test_docs_hours_and_split_row(tmp_path: Path) -> None:
-    """工时解析与表格行切分。"""
-    assert docs_status.docs_hours("8h") == 8
-    assert docs_status.docs_hours("—") is None
+def test_split_row_and_read_section() -> None:
+    """表格行切分与章节截取。"""
     assert docs_status.split_row("| a | b |") == ["a", "b"]
     assert docs_status.split_row("非表格行") is None
     assert docs_status.read_section("## 1. 甲\n\n内容\n\n## 2. 乙\n", r"^## 1") == "\n内容\n"
@@ -376,36 +374,26 @@ def test_docs_task_root_missing_and_aid_dir(tmp_path: Path) -> None:
 
 
 def test_docs_plan_branches(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """计划侧：同号两表 / 计划列出而任务缺失 / 任务未进计划 / 窗口搁置 / 甘特含已完成 / 数值不符。"""
+    """计划侧：同号两表 / 计划列出而任务缺失 / 任务未进计划 / 头计数不符。"""
     cfg, _stage = docs_cfg(tmp_path)
     text = (tmp_path / PLAN).read_text(encoding="utf-8")
     base = text
 
     doubled = base.replace(
-        "| 01_02 | 乙 | 未开始 | 8h | — | 2026-10-21 ~ 2026-10-22 | — | minjian |\n",
-        "| 01_02 | 乙 | 未开始 | 8h | — | 2026-10-21 ~ 2026-10-22 | — | minjian |\n"
-        "| 01_01 | 甲 | 未开始 | 8h | — | 2026-10-21 ~ 2026-10-22 | — | minjian |\n",
+        "| 01_02 | 乙 | 未开始 | — | — | minjian |\n",
+        "| 01_02 | 乙 | 未开始 | — | — | minjian |\n| 01_01 | 甲 | 未开始 | — | — | minjian |\n",
     )
     (tmp_path / PLAN).write_text(doubled, encoding="utf-8")
     assert docs_status.run(cfg, stage="", all_stages=False, strict=True) == 1
 
     (tmp_path / PLAN).write_text(
-        base.replace("| 01_02 | 乙 | 未开始 | 8h | — | 2026-10-21 ~ 2026-10-22 | — | minjian |\n", ""),
+        base.replace("| 01_02 | 乙 | 未开始 | — | — | minjian |\n", ""),
         encoding="utf-8",
     )
     assert docs_status.run(cfg, stage="", all_stages=False, strict=True) == 1
 
     (tmp_path / PLAN).write_text(
-        base.replace("2026-10-21 ~ 2026-10-22", "搁置（待排期）"),
-        encoding="utf-8",
-    )
-    assert docs_status.run(cfg, stage="", all_stages=False, strict=True) == 0
-
-    (tmp_path / PLAN).write_text(base.replace("01_02 乙\n", "01_02 乙\n01_01 甲\n"), encoding="utf-8")
-    assert docs_status.run(cfg, stage="", all_stages=False, strict=False) == 0
-
-    (tmp_path / PLAN).write_text(
-        base.replace("已完成 **8h**；剩余 **8h**，阶段合计 **16h**", "已完成 **9h**；剩余 **8h**，阶段合计 **17h**"),
+        base.replace("已完成 1 项，剩余 1 项", "已完成 2 项，剩余 2 项"),
         encoding="utf-8",
     )
     assert docs_status.run(cfg, stage="", all_stages=False, strict=False) == 0

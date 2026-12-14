@@ -11,10 +11,10 @@ from engkit.config import ScopeConfig, ScopeRule, load
 
 
 def test_check_clean(cfg) -> None:
-    """白名单与计划目录外的文档无违规。"""
+    """白名单目录外的过程文档无违规。"""
     report = docs_scope.check(cfg)
     assert report.findings == ()
-    assert report.files == 2
+    assert report.files == 3
 
 
 def test_check_reports_violation(build_repo) -> None:
@@ -43,10 +43,10 @@ def test_extra_rules_hit(cfg) -> None:
 
 
 def test_whitelist_variants(cfg) -> None:
-    """白名单三类（目录 / 文件 / 计划目录）。"""
+    """白名单两类（目录 / 文件）；计划文档不再豁免。"""
     assert docs_scope.is_whitelisted("规范/某规范.md", cfg) is True
     assert docs_scope.is_whitelisted("规划/总体项目规划.md", cfg) is True
-    assert docs_scope.is_whitelisted("项目/A/计划/01_计划.md", cfg) is True
+    assert docs_scope.is_whitelisted("项目/A/计划/01_计划.md", cfg) is False
     assert docs_scope.is_whitelisted("项目/A/任务/01/01.md", cfg) is False
 
 
@@ -65,9 +65,13 @@ def test_missing_docs_root(cfg) -> None:
 
 
 def test_default_rules_cover_samples(cfg) -> None:
-    """内置规则覆盖各类词面（数字工时不误报时长约束）。"""
+    """内置规则覆盖工时 / 排期等词面（数字工时不误报时长约束；里程碑编号不拦）。"""
     assert docs_scope.scan_text("工时 8h", cfg)
-    assert docs_scope.scan_text("M2 达成", cfg)
+    assert not docs_scope.scan_text("任务开工时立即回写", cfg)
+    assert docs_scope.scan_text("排期见计划", cfg)
+    assert docs_scope.scan_text("甘特图见计划", cfg)
+    assert docs_scope.scan_text("工期偏差 20%", cfg)
+    assert not docs_scope.scan_text("M2 达成", cfg)
     assert not docs_scope.scan_text("RTO ≤4h，版本 3.14", cfg)
 
 

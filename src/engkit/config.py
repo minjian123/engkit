@@ -565,8 +565,8 @@ class DocsStatusRules:
     overview_glob: str = "00_需求_*.md"
     plan_glob: str = "01_计划_*.md"
     aid_dirs: tuple[str, ...] = ("设计", "测试", "实施")
-    plan_done_columns: int = 6
-    plan_todo_columns: int = 8
+    plan_done_columns: int = 5
+    plan_todo_columns: int = 6
     record_dirs: tuple[str, ...] = ("实施",)
     done_status: str = "已完成"
 
@@ -1778,8 +1778,8 @@ def _parse_docs_status_rules(table: dict[str, Any], where: str) -> DocsStatusRul
         overview_glob=_string(table, "overview_glob", where, "00_需求_*.md"),
         plan_glob=_string(table, "plan_glob", where, "01_计划_*.md"),
         aid_dirs=_strings(table, "aid_dirs", where, ("设计", "测试", "实施")),
-        plan_done_columns=int(_scalar(table, "plan_done_columns", where, int, 6)),
-        plan_todo_columns=int(_scalar(table, "plan_todo_columns", where, int, 8)),
+        plan_done_columns=int(_scalar(table, "plan_done_columns", where, int, 5)),
+        plan_todo_columns=int(_scalar(table, "plan_todo_columns", where, int, 6)),
         record_dirs=_strings(table, "record_dirs", where, ("实施",)),
         done_status=_string(table, "done_status", where, "已完成"),
     )

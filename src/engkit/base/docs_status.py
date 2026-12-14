@@ -1,6 +1,6 @@
 """需求 / 任务 / 计划三类项目文档的一致性核对（`engkit base docs-status`）。
 
-口径：需求文档只承载「做什么与验收标准」，进度（状态 / 完成日期 / 数值 / 窗口）以计划表为唯一落点；
+口径：需求文档只承载「做什么与验收标准」，进度（状态 / 完成日期）以计划表为唯一落点；
 需求侧只校验**编号集合**（域文档 ↔ 总览总清单），任务侧只校验编号集合与需求关联。
 
 规则分两层：**硬规则**默认阻断（结构性约束）；**软提示**默认告警（统计与叙述类），`--strict` 时阻断。
@@ -24,32 +24,14 @@ MIN_KEYS = ("project_dir", "stage", "statuses", "todo_statuses")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 """完成日期形态。"""
 
-WINDOW_RE = re.compile(r"\d{4}-\d{2}-\d{2}( ~ \d{4}-\d{2}-\d{2})?")
-"""排期窗口形态（`起` 或 `起 ~ 止`）。"""
-
-HOURS_RE = re.compile(r"^(\d+)h$")
-"""数值单元格形态（前导数字 + 单位）。"""
-
-HOURS_LEAD_RE = re.compile(r"(\d+)h")
-"""数值单元格取前导数字（兼容「21h（重估：…）」说明形态）。"""
-
 REQ_HEADING_RE = re.compile(r"^## \d+\. 需求 (?P<id>\d{2}-\d+)：")
 """需求域文档的需求标题。"""
 
 ROW_RE = re.compile(r"^\|(?P<cells>.*)\|\s*$")
 """Markdown 表格行。"""
 
-GANTT_NODE_RE = re.compile(r"^\s*(?P<id>\d{2}_\d{2})\s")
-"""甘特节点行（首列为计划编号）。"""
-
 STATS_HEAD_RE = re.compile(r"已完成\s*(?P<done>\d+)\s*项，剩余\s*(?P<todo>\d+)\s*项")
 """计划头部项数统计。"""
-
-EFFORT_RE = re.compile(
-    r"已完成\s*\*{0,2}(?P<done>\d+)h\*{0,2}；剩余\s*\*{0,2}(?P<todo>\d+)h\*{0,2}"
-    r".*?阶段合计\s*\*{0,2}(?P<total>\d+)h\*{0,2}"
-)
-"""计划头部数值统计（三种既有写法均兼容）。"""
 
 TASK_META_SECTION_RE = r"^## 1\. 任务信息"
 """任务文档「任务信息」节标题。"""
@@ -60,7 +42,7 @@ DOMAIN_SECTION_RE = r"^## 2\. 子任务清单"
 PLAN_DONE_SECTION_RE = r"^## 2\. 已完成任务"
 """计划「已完成任务」节标题。"""
 
-PLAN_TODO_SECTION_RE = r"^## 3\. 剩余任务排期"
+PLAN_TODO_SECTION_RE = r"^## 3\. 剩余任务"
 """计划「剩余任务」节标题。"""
 
 
@@ -165,19 +147,6 @@ def build_spec(rule: DocsStatusRules) -> Spec:
         task_id=re.compile(rule.task_id_pattern),
         plan_id=re.compile(rule.plan_id_pattern),
     )
-
-
-def docs_hours(cell: str) -> int | None:
-    """单元格取前导数值（兼容说明后缀）。
-
-    Args:
-        cell: 单元格文本。
-
-    Returns:
-        int | None: 数值；无法解析返回 None。
-    """
-    match = HOURS_LEAD_RE.match(cell.strip())
-    return int(match.group(1)) if match else None
 
 
 def split_row(line: str) -> list[str] | None:
@@ -300,22 +269,18 @@ class PlanData:
     """计划文档解析结果。
 
     Attributes:
-        done: 已完成表（编号 → 数值 / 日期）。
-        todo: 剩余表（编号 → 状态 / 数值 / 窗口）。
+        done: 已完成表（编号 → 完成日期）。
+        todo: 剩余表（编号 → 状态）。
         stats: 头部项数统计。
-        effort: 头部数值统计。
-        gantt: 甘特节点编号集合。
     """
 
     done: dict[str, dict[str, str]]
     todo: dict[str, dict[str, str]]
     stats: tuple[int, int] | None
-    effort: tuple[int, int, int] | None
-    gantt: set[str]
 
 
 def parse_plan(path: Path, spec: Spec) -> PlanData:
-    """解析计划文档：两张任务表 + 头部统计 + 甘特节点。
+    """解析计划文档：两张任务表 + 头部统计。
 
     Args:
         path: 计划文档。
@@ -332,20 +297,16 @@ def parse_plan(path: Path, spec: Spec) -> PlanData:
     for line in done_section.splitlines():
         cells = split_row(line)
         if cells and len(cells) == spec.rule.plan_done_columns and spec.plan_id.match(cells[0]):
-            done[cells[0]] = {"hours": cells[2], "date": cells[3]}
+            done[cells[0]] = {"date": cells[2]}
     for line in todo_section.splitlines():
         cells = split_row(line)
         if cells and len(cells) == spec.rule.plan_todo_columns and spec.plan_id.match(cells[0]):
-            todo[cells[0]] = {"status": cells[2], "hours": cells[3], "window": cells[5]}
+            todo[cells[0]] = {"status": cells[2]}
     head = STATS_HEAD_RE.search(text)
-    effort = EFFORT_RE.search(text)
-    gantt = {match.group("id") for match in (GANTT_NODE_RE.match(line) for line in text.splitlines()) if match}
     return PlanData(
         done=done,
         todo=todo,
         stats=(int(head.group("done")), int(head.group("todo"))) if head else None,
-        effort=(int(effort.group("done")), int(effort.group("todo")), int(effort.group("total"))) if effort else None,
-        gantt=gantt,
     )
 
 
@@ -513,13 +474,6 @@ def check_stage(stage_dir: Path, report: Report, spec: Spec, req_index: dict[str
         report.ok()
         if row["status"] not in spec.rule.todo_statuses:
             report.fail("硬", "H7", f"剩余任务表状态取值非法：{plan_id} → {row['status']}")
-    for plan_id, row in sorted(plan.todo.items()):
-        report.ok()
-        window = row["window"]
-        if window.startswith("搁置"):
-            continue
-        if not WINDOW_RE.fullmatch(window):
-            report.fail("硬", "H8", f"排期窗口格式非法：{plan_id} → {window}")
 
     if plan.stats is not None:
         report.checks += 1
@@ -529,23 +483,6 @@ def check_stage(stage_dir: Path, report: Report, spec: Spec, req_index: dict[str
                 "S1",
                 f"计划头计数与明细不符：头部 {plan.stats[0]}/{plan.stats[1]}，明细 {len(plan.done)}/{len(plan.todo)}",
             )
-    if plan.effort is not None:
-        report.checks += 1
-        sum_done = sum(docs_hours(row["hours"]) or 0 for row in plan.done.values())
-        sum_todo = sum(docs_hours(row["hours"]) or 0 for row in plan.todo.values())
-        if plan.effort != (sum_done, sum_todo, sum_done + sum_todo):
-            report.fail(
-                "软",
-                "S1",
-                f"计划数值统计与明细不符：头部 {plan.effort}，明细 {(sum_done, sum_todo, sum_done + sum_todo)}",
-            )
-
-    for plan_id in sorted(plan.todo):
-        report.ok()
-        if plan_id not in plan.gantt:
-            report.fail("软", "S2", f"剩余任务表有而甘特缺：{plan_id}")
-    for plan_id in sorted(plan.gantt & set(plan.done)):
-        report.fail("软", "S2", f"甘特仍含已完成任务节点：{plan_id}")
 
     for plan_id, doc in sorted(tasks.items()):
         if plan_id not in plan.done:
