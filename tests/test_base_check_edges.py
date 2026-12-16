@@ -179,7 +179,7 @@ def test_data_class_semantics(tmp_path: Path) -> None:
 def test_error_code_segment(tmp_path: Path) -> None:
     """错误码：非 5 位平台码即报。"""
     backend_repo(tmp_path)
-    write(tmp_path, {"src/errors.py": "class ErrorCode:\n    BIG = 100001\n"})
+    write(tmp_path, {"src/errors.py": "class ErrorCode(IntEnum):\n    BIG = 100001\n"})
     cfg = config(tmp_path)
     outcome, _lines = backend_base.collect(cfg, cfg.backend_base_rules)
     assert any("不是 5 位平台码" in item for item in outcome.problems)

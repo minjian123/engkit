@@ -1,8 +1,9 @@
 """后端基类体系校验（`engkit base backend-base`）。
 
-校验六项：① 继承链对账（实现契约 ↔ 代码）；② 清单对账（直接继承基座根的类须登记）；
+校验七项：① 继承链对账（实现契约 ↔ 代码）；② 清单对账（直接继承基座根的类须登记）；
 ③ 直继承合法性（体系根白名单 + 存量基线）；④ 数据类体系语义（值对象须 frozen dataclass、
-框架对象不得 dataclass）；⑤ 错误码段位；⑥ 迁移链分链（单 head / 不断链 / 分支标签与配置段一致）。
+框架对象不得 dataclass）；⑤ 错误码段位；⑥ 迁移链分链（单 head / 不断链 / 分支标签与配置段一致）；
+⑦ 全量基类继承（源码面所有自定义类须继承项目基类，禁止只继承内建基类；体系根与豁免目录除外）。
 清单、契约文档、源码面、错误码模块、迁移清单与基线全部来自 `[rules.backend_base]`。
 """
 
@@ -423,6 +424,47 @@ def check_direct_inheritance(
     return len(found)
 
 
+def check_class_inheritance(
+    cfg: Config, rule: BackendBaseRules, outcome: Outcome, scope: set[str] | None = None
+) -> int:
+    """⑦ 全量基类继承：源码面所有自定义类须继承项目基类，禁止只继承内建基类。
+
+    体系根清单（实现契约 `root_bases_marker` 小节）内的类不判；`inheritance_exempt_dirs`
+    下的文件不判（如测试基建目录）。
+
+    Args:
+        cfg: 仓配置。
+        rule: 规则段。
+        outcome: 结果累积器。
+        scope: 作用域（None 表示全量）。
+
+    Returns:
+        int: 受检类数。
+    """
+    roots = set(parse_root_bases(cfg, rule)) | {"BaseObject"}
+    forbidden = set(rule.inheritance_forbidden_bases)
+    checked = 0
+    for path in iter_source_files(cfg, rule, scope):
+        rel = path.relative_to(cfg.root).as_posix()
+        if any(rel == item or rel.startswith(item.rstrip("/") + "/") for item in rule.inheritance_exempt_dirs):
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except SyntaxError:
+            outcome.problems.append(f"[基类继承] 源文件无法解析：{rel}")
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef) or node.name in roots:
+                continue
+            checked += 1
+            bases = [ast.unparse(base) for base in node.bases]
+            if not bases or set(bases) <= {"object"}:
+                outcome.problems.append(f"[基类继承] `{node.name}` 无基类（{rel}:{node.lineno}）")
+            elif all(base in forbidden for base in bases):
+                outcome.problems.append(f"[基类继承] `{node.name}` 仅继承内建基类 {bases}（{rel}:{node.lineno}）")
+    return checked
+
+
 def dataclass_shape(node: ast.ClassDef) -> tuple[bool, bool]:
     """判定类节点的 dataclass 形态。
 
@@ -736,7 +778,7 @@ def check_alembic_chain(cfg: Config, rule: BackendBaseRules, outcome: Outcome, s
 
 
 def collect(cfg: Config, rule: BackendBaseRules, scope: set[str] | None = None) -> tuple[Outcome, list[str]]:
-    """执行全部六项校验。
+    """执行全部七项校验。
 
     增量模式（`scope` 非空）只判改动文件涉及的类 / 迁移 / 错误码；继承索引仍按全量构建（血缘推导需要），
     但判定只落在改动实体上。
@@ -758,6 +800,7 @@ def collect(cfg: Config, rule: BackendBaseRules, scope: set[str] | None = None) 
     shapes = check_data_class_semantics(cfg, rule, index, outcome, scope)
     codes = check_error_segments(cfg, rule, outcome, scope)
     revs = check_alembic_chain(cfg, rule, outcome, scope)
+    inherit = check_class_inheritance(cfg, rule, outcome, scope)
     lines = [
         f"1. 继承链对账：检查 {chains} 条相邻关系（实现契约 §7 ↔ 代码）",
         (
@@ -773,6 +816,7 @@ def collect(cfg: Config, rule: BackendBaseRules, scope: set[str] | None = None) 
             else f"5. 错误码段位：检查 {codes} 个平台码"
         ),
         f"6. 迁移链：检查 {revs} 个 revision",
+        f"7. 全量基类继承：检查 {inherit} 个类（须继承项目基类，禁止只继承内建基类）",
     ]
     if scope is not None:
         lines.append(
@@ -805,7 +849,7 @@ def write_direct_baseline(cfg: Config, rule: BackendBaseRules) -> int:
 
 
 def self_test() -> int:
-    """纯函数自检：链解析 / 父类切分 / 归一化 / 迁移字段 / dataclass 形态 / 错误码段位。
+    """纯函数自检：链解析 / 父类切分 / 归一化 / 迁移字段 / dataclass 形态 / 错误码段位 / 全量基类继承。
 
     Returns:
         int: 退出码（0 通过 / 1 失败）。
@@ -894,7 +938,53 @@ def self_test() -> int:
         product_checked = check_error_segments(cfg, product_rule, product_outcome)
         expect(product_checked == 3, "产品形态：受检 3 个产品码")
         expect(len(product_outcome.problems) == 2, "产品形态：段位不符与位数不足各报 1")
-    out(f"\n[check_backend_base self-test] {'通过' if ok else '不通过'}：断言用例 15 个")
+
+        chain_doc = root / "docs" / "契约.md"
+        chain_doc.parent.mkdir(parents=True, exist_ok=True)
+        chain_doc.write_text("## 7. 继承链与代码位置\n\n体系根清单\n\n- `BaseObject`\n", encoding="utf-8")
+        src = root / "src"
+        (src / "exempt").mkdir(parents=True, exist_ok=True)
+        (src / "demo.py").write_text(
+            "class BaseObject:\n    pass\n\n\n"
+            "class Good(BaseObject):\n    pass\n\n\n"
+            "class NoBase:\n    pass\n\n\n"
+            "class OnlyObject(object):\n    pass\n\n\n"
+            "class BuiltinOnly(Exception):\n    pass\n",
+            encoding="utf-8",
+        )
+        (src / "exempt" / "skip.py").write_text("class ExemptNoBase:\n    pass\n", encoding="utf-8")
+        (src / "broken.py").write_text("class Broken(:\n", encoding="utf-8")
+        inherit_rule = dataclasses.replace(
+            rule,
+            chain_doc="docs/契约.md",
+            source_dirs=("src",),
+            inheritance_exempt_dirs=("src/exempt",),
+            inheritance_forbidden_bases=("object", "Exception"),
+        )
+        inherit_outcome = Outcome()
+        inherit_checked = check_class_inheritance(cfg, inherit_rule, inherit_outcome)
+        expect(inherit_checked == 4, "全量基类继承：受检 4 个类（根类 / 豁免目录跳过）")
+        expect(
+            any("NoBase" in item and "无基类" in item for item in inherit_outcome.problems),
+            "全量基类继承：无基类拦截",
+        )
+        expect(
+            any("OnlyObject" in item and "无基类" in item for item in inherit_outcome.problems),
+            "全量基类继承：仅 object 拦截",
+        )
+        expect(
+            any("BuiltinOnly" in item and "仅继承内建基类" in item for item in inherit_outcome.problems),
+            "全量基类继承：仅内建基类拦截",
+        )
+        expect(
+            any("无法解析" in item for item in inherit_outcome.problems),
+            "全量基类继承：语法错误拦截",
+        )
+        expect(
+            not any("ExemptNoBase" in item for item in inherit_outcome.problems),
+            "全量基类继承：豁免目录跳过",
+        )
+    out(f"\n[check_backend_base self-test] {'通过' if ok else '不通过'}：断言用例 21 个")
     return 0 if ok else 1
 
 
@@ -947,11 +1037,11 @@ def run(cfg: Config, *, as_self_test: bool, update_baseline: bool, files_from: s
     if scope is None:
         out(
             "[check_backend_base] 通过：继承链 / 清单登记 / 直继承合法性 / 数据类体系语义 / "
-            "错误码段位 / 迁移链全部对齐。"
+            "错误码段位 / 迁移链 / 全量基类继承全部对齐。"
         )
     else:
         out(
-            "[check_backend_base] 通过（增量）：清单内文件涉及的类 / 错误码 / 迁移与体系对齐；"
+            "[check_backend_base] 通过（增量）：清单内文件涉及的类 / 错误码 / 迁移 / 基类继承与体系对齐；"
             "单 head 数、alembic.ini 段位与反向登记为全局判据，本次未判。"
         )
     return 0

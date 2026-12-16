@@ -192,7 +192,7 @@ def backend_repo(tmp_path: Path) -> None:
             "src/pkg/base.py": "class BaseObj(object):\n    pass\n\n\nclass BaseMid(BaseObj):\n    pass\n",
             "docs/契约.md": "## 7. 继承链与代码位置\n\n- `BaseMid → BaseObj`。\n\n体系根清单\n\n- `BaseObj`\n",
             "docs/基类清单.md": "| BaseObj | 体系根 |\n",
-            "src/errors.py": "class ErrorCode:\n    OK = 10001\n",
+            "src/errors.py": "class ErrorCode(IntEnum):\n    OK = 10001\n",
             "versions/platform/tenant/0001_init.py": (
                 'revision = "0001"\ndown_revision = None\nbranch_labels = ("platform:tenant",)\n'
             ),

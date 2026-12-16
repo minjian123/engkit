@@ -382,7 +382,7 @@ def _backend_repo(tmp_path: Path) -> None:
         "## 7. 继承链与代码位置\n\n- `BaseMid → BaseObj`。\n\n体系根清单\n\n- `BaseObj`\n", encoding="utf-8"
     )
     (tmp_path / "docs/基类清单.md").write_text("| BaseObj | 体系根 |\n", encoding="utf-8")
-    (tmp_path / "src/errors.py").write_text("class ErrorCode:\n    OK = 10001\n", encoding="utf-8")
+    (tmp_path / "src/errors.py").write_text("class ErrorCode(IntEnum):\n    OK = 10001\n", encoding="utf-8")
     (tmp_path / "versions/platform/tenant").mkdir(parents=True)
     (tmp_path / "versions/platform/tenant/0001_init.py").write_text(
         'revision = "0001"\ndown_revision = None\nbranch_labels = ("platform:tenant",)\n', encoding="utf-8"
@@ -408,10 +408,10 @@ def test_backend_base_full_flow(tmp_path: Path) -> None:
     chain.write_text(
         "## 7. 继承链与代码位置\n\n- `BaseMid → BaseObj`。\n\n体系根清单\n\n- `BaseObj`\n", encoding="utf-8"
     )
-    (tmp_path / "src/errors.py").write_text("class ErrorCode:\n    BAD = 100001\n", encoding="utf-8")
+    (tmp_path / "src/errors.py").write_text("class ErrorCode(IntEnum):\n    BAD = 100001\n", encoding="utf-8")
     assert backend_base.run(cfg, as_self_test=False, update_baseline=False) == 1
 
-    (tmp_path / "src/errors.py").write_text("class ErrorCode:\n    OK = 10001\n", encoding="utf-8")
+    (tmp_path / "src/errors.py").write_text("class ErrorCode(IntEnum):\n    OK = 10001\n", encoding="utf-8")
     (tmp_path / "versions/platform/tenant/0002_b.py").write_text(
         'revision = "0002"\ndown_revision = "ghost"\nbranch_labels = None\n', encoding="utf-8"
     )
@@ -631,7 +631,7 @@ def test_backend_base_incremental_scopes_to_listed_files(tmp_path: Path) -> None
     changed.write_text("src/pkg/base.py\n", encoding="utf-8")
     outcome, _ = backend_base.collect(cfg, cfg.backend_base_rules, {"src/pkg/base.py"})
     assert not any("[错误码]" in item for item in outcome.problems)
-    (tmp_path / "src/errors.py").write_text("class ErrorCode:\n    BAD = 100001\n", encoding="utf-8")
+    (tmp_path / "src/errors.py").write_text("class ErrorCode(IntEnum):\n    BAD = 100001\n", encoding="utf-8")
     outcome, _ = backend_base.collect(cfg, cfg.backend_base_rules, {"src/errors.py"})
     assert any("[错误码]" in item for item in outcome.problems)
 

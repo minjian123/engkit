@@ -188,7 +188,7 @@ def _build_parser() -> argparse.ArgumentParser:
     base_actions = base_parser.add_subparsers(dest="checker", required=True)
     base_named = (
         ("base", "基座完整性（清单 / 跨层 / 命名 / 设计登记）"),
-        ("backend-base", "后端基类体系（继承链 / 错误码 / 迁移链）"),
+        ("backend-base", "后端基类体系（继承链 / 全量基类继承 / 错误码 / 迁移链）"),
         ("frontend-base", "前端基类体系（继承链 / 清单 / 体系根）"),
         ("service-boundaries", "服务边界与跨库访问（服务维 + 域级）"),
         ("bare-collections", "集合声明白名单"),

@@ -472,6 +472,25 @@ class BaseRules:
     section_ref_root: str = ""
 
 
+DEFAULT_INHERITANCE_FORBIDDEN_BASES: tuple[str, ...] = (
+    "object",
+    "Exception",
+    "RuntimeError",
+    "ValueError",
+    "TypeError",
+    "KeyError",
+    "OSError",
+    "dict",
+    "list",
+    "set",
+    "tuple",
+    "str",
+    "int",
+    "float",
+)
+"""「全量基类继承」校验禁用的内建基类缺省表（仅内建基类别无项目基类即违规）。"""
+
+
 @dataclass(frozen=True)
 class BackendBaseRules:
     """后端基类体系校验规则（`[rules.backend_base]`）。
@@ -493,6 +512,8 @@ class BackendBaseRules:
         base_source_dirs: 产品仓用于**父类解析**的平台基座源码面（不参与清单对账与形态判定）。
         error_code_digits: 错误码位数（平台 5 位 / 产品 6 位）。
         error_code_segment: 产品码段位（2 位；平台形态留空）。
+        inheritance_exempt_dirs: 全量基类继承校验豁免目录（相对仓根；posix 前缀，如测试基建目录）。
+        inheritance_forbidden_bases: 全量基类继承校验禁用的内建基类表（仅继承这些基类即违规）。
     """
 
     manifest: str
@@ -511,6 +532,8 @@ class BackendBaseRules:
     base_source_dirs: tuple[str, ...] = ()
     error_code_digits: int = 5
     error_code_segment: str = ""
+    inheritance_exempt_dirs: tuple[str, ...] = ()
+    inheritance_forbidden_bases: tuple[str, ...] = DEFAULT_INHERITANCE_FORBIDDEN_BASES
 
 
 @dataclass(frozen=True)
@@ -1678,6 +1701,8 @@ def _parse_backend_base_rules(table: dict[str, Any], where: str) -> BackendBaseR
             "base_source_dirs",
             "error_code_digits",
             "error_code_segment",
+            "inheritance_exempt_dirs",
+            "inheritance_forbidden_bases",
         ),
         where,
     )
@@ -1706,6 +1731,10 @@ def _parse_backend_base_rules(table: dict[str, Any], where: str) -> BackendBaseR
         base_source_dirs=_strings(table, "base_source_dirs", where),
         error_code_digits=_scalar(table, "error_code_digits", where, int, 6 if profile == "product" else 5),
         error_code_segment=segment,
+        inheritance_exempt_dirs=_strings(table, "inheritance_exempt_dirs", where),
+        inheritance_forbidden_bases=_strings(
+            table, "inheritance_forbidden_bases", where, DEFAULT_INHERITANCE_FORBIDDEN_BASES
+        ),
     )
 
 
