@@ -177,6 +177,31 @@ def test_check_skips_unparsable_line(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     assert [item.file for item in report.findings] == ["bad.md"]
 
 
+def test_expected_endings_without_git_and_on_git_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """期望行尾映射：空清单 / git 不可用 / git 返回非零时都返回空表。"""
+    assert eol.expected_endings(tmp_path, []) == {}
+    monkeypatch.setattr(eol, "_git", lambda root, args: None)
+    assert eol.expected_endings(tmp_path, ["a.md"]) == {}
+
+    class _Result:
+        returncode = 128
+        stdout = ""
+
+    monkeypatch.setattr(eol, "_git", lambda root, args: _Result())
+    assert eol.expected_endings(tmp_path, ["a.md"]) == {}
+
+
+def test_expected_endings_skips_unparsable_line(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """期望行尾映射：无法解析的行跳过，合法行按属性取期望行尾。"""
+
+    class _Result:
+        returncode = 0
+        stdout = "garbage-line-without-tab\ni/lf    w/crlf  attr/text=auto eol=lf \tbad.md"
+
+    monkeypatch.setattr(eol, "_git", lambda root, args: _Result())
+    assert eol.expected_endings(tmp_path, ["bad.md"]) == {"bad.md": "lf"}
+
+
 def test_matches_without_filters() -> None:
     """未配置过滤时全部纳入。"""
     assert eol._matches("any/path.txt", EolConfig()) is True

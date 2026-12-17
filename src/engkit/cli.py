@@ -429,12 +429,11 @@ def _scope_self_test(cfg: Config) -> int:
         actual = bool(docs_scope.scan_text(text, cfg))
         if actual != expected:
             failures.append(f"{text!r}：实际 {actual}，期望 {expected}")
-    whitelist_samples: tuple[tuple[str, bool], ...] = (
-        ("规范/计划文档规范.md", True),
-        ("项目/06_认证与安全/计划/01_计划_认证与安全.md", False),
-        ("项目/06_认证与安全/任务/01_认证与会话/01_认证与会话.md", False),
-        ("设计/架构设计/03_架构设计_总体架构.md", False),
-    )
+    whitelist_samples: list[tuple[str, bool]] = [
+        (f"{prefix}自测样例.md", True) for prefix in cfg.docs.scope.whitelist_dirs
+    ]
+    whitelist_samples.extend((path, True) for path in cfg.docs.scope.whitelist_files)
+    whitelist_samples.append(("自测/未声明目录/样例.md", False))
     for rel, expected in whitelist_samples:
         actual = docs_scope.is_whitelisted(rel, cfg)
         if actual != expected:
