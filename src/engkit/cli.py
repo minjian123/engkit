@@ -1,7 +1,8 @@
 """命令行入口：`engkit <子命令>`。
 
 子命令：`links` / `docs-scope` / `selection` / `run-selected` / `run-changed` / `coverage` /
-`preflight` / `guard` / `checks` / `eol` / `kiwi`。各仓的既有入口脚本只做转发，参数与退出码保持不变。
+`preflight` / `push` / `guard` / `checks` / `system-host` / `eol` / `kiwi`。各仓的既有入口脚本只做转发，
+参数与退出码保持不变。
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from . import (
     preflight,
     push,
     selection,
+    system_host,
 )
 from .base import scan_scope
 from .config import CONFIG_NAME, Config, ConfigError, load_for
@@ -173,6 +175,15 @@ def _build_parser() -> argparse.ArgumentParser:
 
     checks_parser = subparsers.add_parser("checks", parents=[common], help="护栏检查（单进程 runner）")
     checks_parser.add_argument("--only", action="append", default=[], help="只跑这些标签（可重复）")
+
+    host_parser = subparsers.add_parser(
+        "system-host", parents=[common], help="通用测试宿主管理入口（读 [test_system]）"
+    )
+    host_parser.add_argument(
+        "action",
+        choices=("start", "status", "stop", "flush-coverage"),
+        help="宿主动作（执行配置中对应命令）",
+    )
 
     kiwi_parser = subparsers.add_parser("kiwi", parents=[common], help="Kiwi TCMS 用例登记与回读")
     kiwi_actions = kiwi_parser.add_subparsers(dest="action", required=True)
@@ -718,6 +729,18 @@ def _cmd_coverage_changed(args: argparse.Namespace) -> int:
         return 2
 
 
+def _cmd_system_host(args: argparse.Namespace) -> int:
+    """执行通用测试宿主管理动作。
+
+    Args:
+        args: 解析结果。
+
+    Returns:
+        int: 命令退出码。
+    """
+    return system_host.run_action(_load(args), str(args.action))
+
+
 def _cmd_preflight(args: argparse.Namespace) -> int:
     """执行预检引擎（仅 CI 可手动调用；本地一律拒绝，改走 `engkit push`）。
 
@@ -1044,6 +1067,7 @@ _HANDLERS = {
     "guard": _cmd_guard,
     "eol": _cmd_eol,
     "checks": _cmd_checks,
+    "system-host": _cmd_system_host,
     "kiwi": _cmd_kiwi,
 }
 """子命令 → 处理函数。"""

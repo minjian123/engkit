@@ -472,14 +472,14 @@ def _probe_rule(rule: TestSystemRules) -> TestSystemRules:
     return replace(
         rule,
         skip_non_test_under=(),
-        system_roots=("backend/tests_support",),
+        system_roots=("support",),
         test_markers=("/tests/",),
         banned_symbols=("assembled_system",),
-        banned_imports=("tests_support.app_state", "bms_core.testing.fixtures"),
-        banned_env_names=("BMS_TEST_ASSEMBLED",),
+        banned_imports=("tests_support.app_state", "legacy.fixtures"),
+        banned_env_names=("LEGACY_TEST_SWITCH",),
         env_access_tokens=("environ", "getenv", "setenv", "delenv"),
         substitution_symbols=("FakeTenantSource", "install_fake_redis_client", "reset_permission_cache_store"),
-        allow_files=("backend/tests_support/component_app.py",),
+        allow_files=("support/component_app.py",),
         http_call_tokens=("self.http", "service_http"),
     )
 
@@ -494,9 +494,9 @@ def self_test(rule: TestSystemRules) -> int:
         int: 退出码（0 通过 / 1 失败）。
     """
     probe = _probe_rule(rule)
-    test_file = "backend/services/demo/tests/test_demo.py"
-    system_file = "backend/tests_support/case_providers.py"
-    allow_file = "backend/tests_support/component_app.py"
+    test_file = "svc/demo/tests/test_demo.py"
+    system_file = "support/case_providers.py"
+    allow_file = "support/component_app.py"
     vectors: list[tuple[str, str, str, list[str]]] = [
         ("旧装配符号（调用）被拦", test_file, "def test_a():\n    assembled_system()\n", [S1]),
         ("旧装配符号（属性）被拦", test_file, "def test_a(self):\n    self.system.assembled_system = 1\n", [S1]),
@@ -509,23 +509,23 @@ def self_test(rule: TestSystemRules) -> int:
         (
             "旧辅助模块导入（from 模块 import）被拦",
             test_file,
-            "from bms_core.testing.fixtures import ensure_shared_db\n",
+            "from legacy.fixtures import ensure_shared_db\n",
             [S1],
         ),
         (
             "旧开关环境变量（下标）被拦",
             test_file,
-            'import os\n\ndef test_a():\n    os.environ["BMS_TEST_ASSEMBLED"] = "1"\n',
+            'import os\n\ndef test_a():\n    os.environ["LEGACY_TEST_SWITCH"] = "1"\n',
             [S1],
         ),
         (
             "旧开关环境变量（setenv 调用）被拦",
             test_file,
-            'def test_a(monkeypatch):\n    monkeypatch.setenv("BMS_TEST_ASSEMBLED", "1")\n',
+            'def test_a(monkeypatch):\n    monkeypatch.setenv("LEGACY_TEST_SWITCH", "1")\n',
             [S1],
         ),
-        ("纯字符串提到旧开关名不误判", test_file, 'NOTE = "BMS_TEST_ASSEMBLED"\n', []),
-        ("其它环境变量不误判", test_file, 'import os\n\nX = os.environ["BMS_TEST_RUN_ID"]\n', []),
+        ("纯字符串提到旧开关名不误判", test_file, 'NOTE = "LEGACY_TEST_SWITCH"\n', []),
+        ("其它环境变量不误判", test_file, 'import os\n\nX = os.environ["OTHER_FLAG"]\n', []),
         (
             "系统档 HTTP 方法用替身被拦",
             test_file,

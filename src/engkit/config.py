@@ -275,6 +275,33 @@ class PreflightGateConfig:
 
 
 @dataclass(frozen=True)
+class TestSystemConfig:
+    """通用测试宿主生命周期配置（`[test_system]`，任务 15_07）。
+
+    Attributes:
+        enabled: 是否启用宿主生命周期（false 时仓行为零变化）。
+        cwd: 宿主命令工作目录（相对仓根；空串取 `[pytest].cwd`）。
+        manifest_path: 运行清单路径（相对仓根）。
+        start_cmd: 启动宿主命令模板。
+        status_cmd: 查询宿主状态命令模板。
+        stop_cmd: 停止宿主命令模板。
+        flush_cmd: 覆盖率刷盘命令模板。
+        manifest_env: 运行清单路径环境变量名。
+        run_id_env: 运行标识环境变量名。
+    """
+
+    enabled: bool = False
+    cwd: str = ""
+    manifest_path: str = ".cache/test/system_host/runtime.json"
+    start_cmd: tuple[str, ...] = ()
+    status_cmd: tuple[str, ...] = ()
+    stop_cmd: tuple[str, ...] = ()
+    flush_cmd: tuple[str, ...] = ()
+    manifest_env: str = ""
+    run_id_env: str = ""
+
+
+@dataclass(frozen=True)
 class PreflightConfig:
     """预检配置。
 
@@ -1083,6 +1110,7 @@ class Config:
         backend: 后端配置（无后端工程时为 None）。
         frontend: 前端配置（无前端工程时为 None）。
         coverage: 覆盖率配置。
+        test_system: 通用测试宿主生命周期配置（未配置为 None）。
         pytest: pytest 执行配置。
         preflight: 预检配置。
         push: 推送入口配置。
@@ -1117,6 +1145,7 @@ class Config:
     backend: BackendConfig | None
     frontend: FrontendConfig | None
     coverage: CoverageConfig
+    test_system: TestSystemConfig | None
     pytest: PytestConfig
     preflight: PreflightConfig
     guard: GuardConfig
@@ -1185,6 +1214,7 @@ _TOP_KEYS = (
     "selection",
     "rules",
     "coverage",
+    "test_system",
     "pytest",
     "preflight",
     "guard",
@@ -2466,6 +2496,69 @@ def _parse_devloop_steps(raw: dict[str, Any]) -> tuple[DevloopStep, ...]:
     return tuple(steps)
 
 
+def _parse_test_system(table: dict[str, Any], where: str) -> TestSystemConfig:
+    """解析 `[test_system]`。
+
+    Args:
+        table: `[test_system]` 表。
+        where: 位置描述。
+
+    Returns:
+        TestSystemConfig: 宿主生命周期配置。
+
+    Raises:
+        ConfigError: 结构非法或启用时缺少必需键。
+    """
+    _check_keys(
+        table,
+        (
+            "enabled",
+            "cwd",
+            "manifest_path",
+            "start_cmd",
+            "status_cmd",
+            "stop_cmd",
+            "flush_cmd",
+            "manifest_env",
+            "run_id_env",
+        ),
+        where,
+    )
+    enabled = bool(_scalar(table, "enabled", where, bool, True))
+    start_cmd = _strings(table, "start_cmd", where)
+    status_cmd = _strings(table, "status_cmd", where)
+    stop_cmd = _strings(table, "stop_cmd", where)
+    flush_cmd = _strings(table, "flush_cmd", where)
+    manifest_env = _string(table, "manifest_env", where, "")
+    run_id_env = _string(table, "run_id_env", where, "")
+    if enabled:
+        missing = [
+            key
+            for key, present in (
+                ("start_cmd", bool(start_cmd)),
+                ("status_cmd", bool(status_cmd)),
+                ("stop_cmd", bool(stop_cmd)),
+                ("flush_cmd", bool(flush_cmd)),
+                ("manifest_env", bool(manifest_env)),
+                ("run_id_env", bool(run_id_env)),
+            )
+            if not present
+        ]
+        if missing:
+            raise _fail(where, f"`enabled = true` 时缺少必需键：{'、'.join(missing)}")
+    return TestSystemConfig(
+        enabled=enabled,
+        cwd=_string(table, "cwd", where, ""),
+        manifest_path=_string(table, "manifest_path", where, ".cache/test/system_host/runtime.json"),
+        start_cmd=start_cmd,
+        status_cmd=status_cmd,
+        stop_cmd=stop_cmd,
+        flush_cmd=flush_cmd,
+        manifest_env=manifest_env,
+        run_id_env=run_id_env,
+    )
+
+
 def parse(raw: dict[str, Any], path: Path) -> Config:
     """把已解析的 TOML 映射转成配置对象。
 
@@ -2668,6 +2761,10 @@ def parse(raw: dict[str, Any], path: Path) -> Config:
         pending_modules=_string(coverage_table, "pending_modules", "coverage", ""),
     )
 
+    test_system_config: TestSystemConfig | None = None
+    if "test_system" in raw:
+        test_system_config = _parse_test_system(_table(raw, "test_system", "test_system"), "test_system")
+
     pytest_table = _table(raw, "pytest", "pytest")
     _check_keys(pytest_table, ("cmd", "cwd", "jobs", "jobs_flag", "max_rounds", "argv_budget"), "pytest")
     pytest_config = PytestConfig(
@@ -2773,6 +2870,7 @@ def parse(raw: dict[str, Any], path: Path) -> Config:
         backend=backend,
         frontend=frontend,
         coverage=coverage,
+        test_system=test_system_config,
         pytest=pytest_config,
         preflight=preflight_config,
         guard=guard,

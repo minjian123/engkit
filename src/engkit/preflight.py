@@ -20,8 +20,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import checks, coverage, gitutil, guard, preflight_gate, selection, steps_reuse
+from . import checks, coverage, gitutil, guard, preflight_gate, selection, steps_reuse, system_host
 from .config import Config, SelfTest, Step
+from .console import error as host_error
 from .console import finish, note, out, section
 
 DEFAULT_JOBS = "auto"
@@ -1240,13 +1241,6 @@ def run_selected(
     cov_enabled = cov and bool(cov_modules)
     data_file = (cfg.root / cfg.coverage.data_file).resolve()
     report = (cfg.root / report_path).resolve() if report_path else coverage.report_path(data_file)
-    env = _coverage_env(cfg, cov_modules, workdir) if cov_enabled else dict(os.environ)
-    if allow_full or offload_to_ci:
-        # 内部标记：推送入口 / CI 的内部命令授权。分层归位下仍会定向选中 full_test_dirs 下的
-        # 集成用例（折叠成目录时守卫会误判为全量）；本标记只放行内部命令，不打开任何退化分支。
-        env[guard.FULL_AUTH_ENV] = "1"
-    if cov_enabled:
-        out(f"[test-selection] 覆盖率采集：{data_file}（source={env[cfg.coverage.source_env]}）")
     rounds = 0
     expanded = 0
     degraded = result.degraded
@@ -1254,103 +1248,131 @@ def run_selected(
     limit = timeout if timeout > 0 else None
     rounds_limit = cfg.pytest.max_rounds if max_rounds is None else max_rounds
     command_prefix = pytest_cmd or cfg.pytest.cmd
+    coverage_source = ",".join(sorted({module.split(".", 1)[0] for module in cov_modules})) if cov_enabled else None
 
-    while True:
-        rounds += 1
-        if cov_enabled:
-            coverage.cleanup(data_file)
-        targets = collapse_to_dirs(workdir, test_paths, threshold=cfg.guard.dir_test_threshold)
-        batches = _pack_service_batches(targets, cfg.pytest.argv_budget)
-        out(f"\n[test-selection] 第 {rounds} 轮：{len(test_paths)} 个测试文件（{len(batches)} 批）")
-        if len(targets) != len(test_paths):
-            out(f"[test-selection] 目录聚合：{len(test_paths)} 个文件 → {len(targets)} 个目标")
-        failed_batches: list[int] = []
-        passed_batches: list[int] = []
-        unrun_batches: list[int] = []
-        failure_codes: dict[int, int] = {}
-        for index, batch in enumerate(batches, start=1):
-            # `-rf --tb=long`：失败摘要 + 完整 traceback 一次给全，避免「先看失败、再带参数重跑」。
-            argv = [*shlex.split(command_prefix), "-q", "-rf", "--tb=long", *batch]
-            if cov_enabled and cfg.coverage.plugin:
-                argv.extend(["-p", cfg.coverage.plugin])
-            argv.extend(parallel)
-            argv.extend(pytest_args)
-            if len(batches) > 1:
-                out(f"[test-selection] 第 {index}/{len(batches)} 批：{len(batch)} 个目标")
-            out(f"  $ {' '.join(argv)}")
-            started = time.monotonic()
-            try:
-                code, lines = run_pytest_once(argv, workdir, env, limit)
-            except subprocess.TimeoutExpired:
-                out(f"[test-selection] 单批超时（{limit:.0f}s）⇒ 中止；长命令交 CI")
-                print_metrics(len(test_paths), result.total, degraded, rounds, len(cov_modules))
-                return TIMEOUT_CODE
-            print_batch_summary(index, len(batches), batch, lines, time.monotonic() - started)
+    try:
+        with system_host.managed_host(
+            cfg,
+            cleanup_coverage=cov_enabled,
+            timeout=limit,
+            coverage_source=coverage_source,
+        ) as host:
+            env = _coverage_env(cfg, cov_modules, workdir) if cov_enabled else dict(os.environ)
+            if allow_full or offload_to_ci:
+                # 内部标记：推送入口 / CI 的内部命令授权。分层归位下仍会定向选中 full_test_dirs 下的
+                # 集成用例（折叠成目录时守卫会误判为全量）；本标记只放行内部命令，不打开任何退化分支。
+                env[guard.FULL_AUTH_ENV] = "1"
+            if cov_enabled:
+                out(f"[test-selection] 覆盖率采集：{data_file}（source={env[cfg.coverage.source_env]}）")
 
-            if code == 0:
-                passed_batches.append(index)
-                continue
-            failed_batches.append(index)
-            failure_codes[index] = code
-            # 一批失败不早退：跑完全部批次再汇总，一次给全失败清单（13_09 T4）。
-            # 仅在「剩余预算已耗尽」时停后续批，并把它们登记为「未跑批次」。
-            if budget_probe is not None and budget_probe() <= 0:
-                unrun_batches = list(range(index + 1, len(batches) + 1))
-                out("[test-selection] 剩余预算已耗尽 ⇒ 停止后续批，未跑批次在汇总中列出")
-                break
+            while True:
+                rounds += 1
+                if cov_enabled:
+                    coverage.cleanup(data_file)
+                targets = collapse_to_dirs(workdir, test_paths, threshold=cfg.guard.dir_test_threshold)
+                batches = _pack_service_batches(targets, cfg.pytest.argv_budget)
+                out(f"\n[test-selection] 第 {rounds} 轮：{len(test_paths)} 个测试文件（{len(batches)} 批）")
+                if len(targets) != len(test_paths):
+                    out(f"[test-selection] 目录聚合：{len(test_paths)} 个文件 → {len(targets)} 个目标")
+                failed_batches: list[int] = []
+                passed_batches: list[int] = []
+                unrun_batches: list[int] = []
+                failure_codes: dict[int, int] = {}
+                for index, batch in enumerate(batches, start=1):
+                    # `-rf --tb=long`：失败摘要 + 完整 traceback 一次给全，避免「先看失败、再带参数重跑」。
+                    argv = [*shlex.split(command_prefix), "-q", "-rf", "--tb=long", *batch]
+                    if cov_enabled and cfg.coverage.plugin:
+                        argv.extend(["-p", cfg.coverage.plugin])
+                    argv.extend(parallel)
+                    argv.extend(pytest_args)
+                    if len(batches) > 1:
+                        out(f"[test-selection] 第 {index}/{len(batches)} 批：{len(batch)} 个目标")
+                    out(f"  $ {' '.join(argv)}")
+                    started = time.monotonic()
+                    try:
+                        code, lines = run_pytest_once(argv, workdir, env, limit)
+                    except subprocess.TimeoutExpired:
+                        out(f"[test-selection] 单批超时（{limit:.0f}s）⇒ 中止；长命令交 CI")
+                        print_metrics(len(test_paths), result.total, degraded, rounds, len(cov_modules))
+                        return TIMEOUT_CODE
+                    print_batch_summary(index, len(batches), batch, lines, time.monotonic() - started)
 
-        if failed_batches:
-            codes = "、".join(f"第 {index} 批退出码 {failure_codes[index]}" for index in failed_batches)
-            out("[test-selection] 分批汇总（失败明细已在各批完整输出）")
-            out(f"[test-selection] 失败批：{_batch_labels(failed_batches)}（{codes}）")
-            out(f"[test-selection] 通过批：{_batch_labels(passed_batches)}")
-            out(f"[test-selection] 未跑批：{_batch_labels(unrun_batches)}")
-            out("[test-selection] 有批次失败 ⇒ 不进入覆盖率判定与扩圈（数据不完整，先把失败一次改完）")
-            print_metrics(len(test_paths), result.total, degraded, rounds, len(cov_modules))
-            return 1
-        if not cov_enabled:
-            print_metrics(len(test_paths), result.total, degraded, rounds, 0)
-            return 0
+                    if code == 0:
+                        passed_batches.append(index)
+                        continue
+                    failed_batches.append(index)
+                    failure_codes[index] = code
+                    # 一批失败不早退：跑完全部批次再汇总，一次给全失败清单（13_09 T4）。
+                    # 仅在「剩余预算已耗尽」时停后续批，并把它们登记为「未跑批次」。
+                    if budget_probe is not None and budget_probe() <= 0:
+                        unrun_batches = list(range(index + 1, len(batches) + 1))
+                        out("[test-selection] 剩余预算已耗尽 ⇒ 停止后续批，未跑批次在汇总中列出")
+                        break
 
-        gate = subprocess.run(gate_command(cfg, data_file, report, cov_modules, fail_under), cwd=workdir, check=False)
-        if gate.returncode == 0:
-            print_metrics(len(test_paths), result.total, degraded, rounds, len(cov_modules))
-            return 0
-        if gate.returncode != 1:
-            print_metrics(len(test_paths), result.total, degraded, rounds, len(cov_modules))
-            return gate.returncode
+                if failed_batches:
+                    codes = "、".join(f"第 {index} 批退出码 {failure_codes[index]}" for index in failed_batches)
+                    out("[test-selection] 分批汇总（失败明细已在各批完整输出）")
+                    out(f"[test-selection] 失败批：{_batch_labels(failed_batches)}（{codes}）")
+                    out(f"[test-selection] 通过批：{_batch_labels(passed_batches)}")
+                    out(f"[test-selection] 未跑批：{_batch_labels(unrun_batches)}")
+                    out("[test-selection] 有批次失败 ⇒ 不进入覆盖率判定与扩圈（数据不完整，先把失败一次改完）")
+                    print_metrics(len(test_paths), result.total, degraded, rounds, len(cov_modules))
+                    return 1
+                if not cov_enabled:
+                    print_metrics(len(test_paths), result.total, degraded, rounds, 0)
+                    return 0
 
-        missing = selection.expand_from_coverage(report, cov_modules)
-        if not missing:
-            print_metrics(len(test_paths), result.total, degraded, rounds, len(cov_modules))
-            return 1
-        merged: list[str] = list(test_paths)
-        for rel in selection.tests_for_modules(cfg, missing):
-            if rel not in merged:
-                merged.append(rel)
-        if len(merged) == len(test_paths) or expanded >= rounds_limit:
-            if full_retried:
-                print_metrics(len(test_paths), result.total, degraded, rounds, len(cov_modules))
-                return 1
-            reason = "扩圈无新增测试" if len(merged) == len(test_paths) else "扩圈轮次用尽"
-            if offload_to_ci:
-                out(
-                    f"[test-selection] {reason} ⇒ 覆盖率缺口模块（{'、'.join(missing)}）交 CI 全量回归；"
-                    "本地判失败（覆盖率门槛不降，不用全量重跑兜底）"
+                if host.active:
+                    flush_code = host.flush()
+                    if flush_code != 0:
+                        host_error(f"[test-selection] 宿主覆盖率刷盘失败（退出码 {flush_code}）⇒ 门禁失败")
+                        print_metrics(len(test_paths), result.total, degraded, rounds, len(cov_modules))
+                        return 1
+                gate = subprocess.run(
+                    gate_command(cfg, data_file, report, cov_modules, fail_under), cwd=workdir, check=False
                 )
-                print_metrics(len(test_paths), result.total, degraded, rounds, len(cov_modules))
-                return 1
-            out(f"[test-selection] {reason} ⇒ 退化工程级全量重跑（覆盖率缺口模块：{'、'.join(missing)}）")
-            test_paths = selection.all_test_paths(cfg)
-            degraded = True
-            full_retried = True
-            continue
-        expanded += 1
-        out(
-            f"[test-selection] 扩圈第 {expanded} 轮：补 {len(merged) - len(test_paths)} 个测试文件"
-            f"（缺行模块 {len(missing)} 个）"
-        )
-        test_paths = merged
+                if gate.returncode == 0:
+                    print_metrics(len(test_paths), result.total, degraded, rounds, len(cov_modules))
+                    return 0
+                if gate.returncode != 1:
+                    print_metrics(len(test_paths), result.total, degraded, rounds, len(cov_modules))
+                    return gate.returncode
+
+                missing = selection.expand_from_coverage(report, cov_modules)
+                if not missing:
+                    print_metrics(len(test_paths), result.total, degraded, rounds, len(cov_modules))
+                    return 1
+                merged: list[str] = list(test_paths)
+                for rel in selection.tests_for_modules(cfg, missing):
+                    if rel not in merged:
+                        merged.append(rel)
+                if len(merged) == len(test_paths) or expanded >= rounds_limit:
+                    if full_retried:
+                        print_metrics(len(test_paths), result.total, degraded, rounds, len(cov_modules))
+                        return 1
+                    reason = "扩圈无新增测试" if len(merged) == len(test_paths) else "扩圈轮次用尽"
+                    if offload_to_ci:
+                        out(
+                            f"[test-selection] {reason} ⇒ 覆盖率缺口模块（{'、'.join(missing)}）交 CI 全量回归；"
+                            "本地判失败（覆盖率门槛不降，不用全量重跑兜底）"
+                        )
+                        print_metrics(len(test_paths), result.total, degraded, rounds, len(cov_modules))
+                        return 1
+                    out(f"[test-selection] {reason} ⇒ 退化工程级全量重跑（覆盖率缺口模块：{'、'.join(missing)}）")
+                    test_paths = selection.all_test_paths(cfg)
+                    degraded = True
+                    full_retried = True
+                    continue
+                expanded += 1
+                out(
+                    f"[test-selection] 扩圈第 {expanded} 轮：补 {len(merged) - len(test_paths)} 个测试文件"
+                    f"（缺行模块 {len(missing)} 个）"
+                )
+                test_paths = merged
+    except system_host.SystemHostError as exc:
+        host_error(f"[test-selection] {exc}")
+        print_metrics(len(test_paths), result.total, degraded, rounds, len(cov_modules))
+        return 1
 
 
 def _run_scoped_step(
@@ -1453,6 +1475,13 @@ def run_full_tests(cfg: Config, budget: Budget, failures: list[str], *, jobs: st
         return
     data_file = (cfg.root / cfg.coverage.data_file).resolve()
     report = coverage.report_path(data_file)
+    session = system_host.active_session()
+    if session is not None:
+        flush_code = session.flush()
+        if flush_code != 0:
+            host_error(f"[engkit] 宿主覆盖率刷盘失败（退出码 {flush_code}）⇒ 全量覆盖率门禁失败")
+            failures.append("覆盖率：全量门禁（宿主刷盘失败）")
+            return
     execute(
         "覆盖率：全量门禁（行 + 分支）",
         gate_command(cfg, data_file, report, [], cfg.coverage.fail_under),
@@ -1730,27 +1759,67 @@ def _run_preflight(
         )
     else:
         out("[engkit] 步骤结果复用：关闭（全部真跑）")
-    for step in cfg.preflight.steps:
-        if not step_applies(step, mode):
-            continue
-        if from_push and budget.remaining() <= 0:
-            budget.exhausted = True
-            failures.append(f"推送时长闸门：单次 push 超过 {PUSH_MAX_TOTAL_SECONDS:.0f}s 硬上限")
-            break
-        if step.type == "scoped_tests":
-            if mode == "full" and guard.is_ci():
-                # CI 全量档只跑全量用例，避免与定向档重复
+    host_stack = contextlib.ExitStack()
+    host_session: system_host.HostSession | None = None
+    host_failed = False
+    packages = list(cfg.backend.coverage_packages) if cfg.backend is not None else []
+    coverage_source = "" if no_cov else ",".join(sorted({module.split(".", 1)[0] for module in packages}))
+
+    def _host_ready() -> bool:
+        """首个测试类型步骤前启动一次宿主；失败则跳过后续测试步骤。"""
+        nonlocal host_session, host_failed
+        if host_failed:
+            return False
+        if host_session is None:
+            try:
+                host_session = host_stack.enter_context(
+                    system_host.managed_host(
+                        cfg,
+                        cleanup_coverage=not no_cov,
+                        timeout=max(1.0, budget.remaining()),
+                        coverage_source=coverage_source,
+                    )
+                )
+            except system_host.SystemHostError as exc:
+                host_error(f"[engkit] 测试宿主启动失败：{exc}")
+                failures.append("测试宿主：启动失败")
+                host_failed = True
+                return False
+        return True
+
+    try:
+        for step in cfg.preflight.steps:
+            if not step_applies(step, mode):
                 continue
-            _run_scoped_step(cfg, budget, failures, jobs=jobs, no_cov=no_cov, changes=changes)
-            continue
-        if step.type == "full_tests":
-            run_full_tests(cfg, budget, failures, jobs=jobs, no_cov=no_cov)
-            continue
-        if step.type == "project_tests":
-            if not no_scope:
+            if from_push and budget.remaining() <= 0:
+                budget.exhausted = True
+                failures.append(f"推送时长闸门：单次 push 超过 {PUSH_MAX_TOTAL_SECONDS:.0f}s 硬上限")
+                break
+            if step.type == "scoped_tests":
+                if mode == "full" and guard.is_ci():
+                    # CI 全量档只跑全量用例，避免与定向档重复
+                    continue
+                if not _host_ready():
+                    continue
+                _run_scoped_step(cfg, budget, failures, jobs=jobs, no_cov=no_cov, changes=changes)
+                continue
+            if step.type == "full_tests":
+                if not _host_ready():
+                    continue
+                run_full_tests(cfg, budget, failures, jobs=jobs, no_cov=no_cov)
+                continue
+            if step.type == "project_tests":
+                if no_scope or not _host_ready():
+                    continue
                 run_project_tests(cfg, budget, failures, jobs=jobs)
-            continue
-        _execute_step(cfg, step, changes, budget, failures)
+                continue
+            _execute_step(cfg, step, changes, budget, failures)
+    finally:
+        try:
+            host_stack.close()
+        except system_host.SystemHostError as exc:
+            host_error(f"[engkit] 测试宿主停止失败：{exc}")
+            failures.append("测试宿主：停止失败")
     if not budget.exhausted:
         run_self_tests(cfg, budget, failures, force_all=mode in ("fast", "full"), mode=mode)
     if budget.exhausted:
