@@ -1111,6 +1111,7 @@ def run_selected(
     cfg: Config,
     *,
     changed: list[str] | None = None,
+    selection_result: selection.Selection | None = None,
     changed_from: str = "",
     changed_files: tuple[str, ...] = (),
     changed_file_list: str = "",
@@ -1134,6 +1135,8 @@ def run_selected(
     Args:
         cfg: 仓配置。
         changed: 变更路径（已算出时直接给，避免二次 git diff）。
+        selection_result: 已算出的选测结果（调用方先做过预览时透传，避免同一输入重复推导；
+            须与 `changed` 同源）。
         changed_from: git 基准。
         changed_files: 显式变更文件。
         changed_file_list: 变更清单文件。
@@ -1199,11 +1202,16 @@ def run_selected(
             out(f"[test-selection] {error} ⇒ 显式退化全量")
             changed = []
             force_full = True
-    try:
-        result = selection.build_selection(cfg, changed, force_full=force_full, depth=depth, allow_degrade=allow_full)
-    except RuntimeError as error:
-        print(f"[test-selection] {error}", file=sys.stderr)
-        return 1
+    if selection_result is None:
+        try:
+            result = selection.build_selection(
+                cfg, changed, force_full=force_full, depth=depth, allow_degrade=allow_full
+            )
+        except RuntimeError as error:
+            print(f"[test-selection] {error}", file=sys.stderr)
+            return 1
+    else:
+        result = selection_result
     if result.reason:
         out(f"[test-selection] 退化：{result.reason}")
     if not allow_full and not offload_to_ci and result.degraded and result.picked:
@@ -1428,6 +1436,7 @@ def _run_scoped_step(
         code = run_selected(
             cfg,
             changed=changes,
+            selection_result=preview,
             jobs=jobs,
             cov=not no_cov,
             timeout=limit,

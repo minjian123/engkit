@@ -170,13 +170,21 @@ def test_print_timing_summary_diagnosis_when_exhausted(capsys) -> None:
 
 
 def test_scoped_step_offloads_to_ci(cfg, monkeypatch) -> None:
-    """推送环定向段关退化全量、开交 CI 登记，并把耗时记入预算。"""
+    """推送环定向段关退化全量、开交 CI 登记，复用预览选测结果（同输入不重复推导），并把耗时记入预算。"""
     captured: dict[str, object] = {}
+    original = preflight.selection.build_selection
+    calls: list[object] = []
+
+    def counting_build_selection(*args, **kwargs):
+        result = original(*args, **kwargs)
+        calls.append(result)
+        return result
 
     def fake_run_selected(*args, **kwargs):
         captured.update(kwargs)
         return 0
 
+    monkeypatch.setattr(preflight.selection, "build_selection", counting_build_selection)
     monkeypatch.setattr(preflight, "run_selected", fake_run_selected)
     budget = preflight.Budget(step_seconds=300.0, total_seconds=600.0)
     failures: list[str] = []
@@ -188,10 +196,41 @@ def test_scoped_step_offloads_to_ci(cfg, monkeypatch) -> None:
         no_cov=False,
         changes=["backend/libs/pkg_a/src/pkg_a/util.py"],
     )
+    assert len(calls) == 1
+    assert captured["selection_result"] is calls[0]
+    assert captured["changed"] == ["backend/libs/pkg_a/src/pkg_a/util.py"]
     assert captured["allow_full"] is False
     assert captured["offload_to_ci"] is True
     assert not failures
     assert any(kind == "tests" for _label, _seconds, kind in budget.timings)
+
+
+def test_run_selected_reuses_precomputed_selection(cfg, monkeypatch) -> None:
+    """调用方先做过预览时，`run_selected` 直接复用选测结果，不再重复推导同一输入。"""
+    changed = ["backend/libs/pkg_a/src/pkg_a/util.py"]
+    preview = preflight.selection.build_selection(cfg, changed, depth="closure", allow_degrade=False)
+
+    def fail_build_selection(*args, **kwargs):
+        raise AssertionError("不应重复推导选测结果")
+
+    monkeypatch.setattr(preflight.selection, "build_selection", fail_build_selection)
+    monkeypatch.setattr(
+        preflight,
+        "run_pytest_once",
+        lambda argv, workdir, env, limit: (0, ["1 passed in 0.1s (0:00:00)"]),
+    )
+    code = preflight.run_selected(
+        cfg,
+        changed=changed,
+        selection_result=preview,
+        jobs="0",
+        cov=False,
+        pytest_cmd=f'"{sys.executable}" -c pass',
+        depth="closure",
+        allow_full=False,
+        offload_to_ci=True,
+    )
+    assert code == 0
 
 
 def test_run_selected_offload_authorizes_internal_command(cfg, monkeypatch) -> None:
