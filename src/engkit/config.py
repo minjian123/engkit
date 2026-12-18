@@ -1039,6 +1039,39 @@ class TestPremisesRules:
 
 
 @dataclass(frozen=True)
+class TestSystemRules:
+    """测试运行模型边界护栏规则（`[rules.test_system]`，任务 15_07）。
+
+    Attributes:
+        scan_targets: 扫描目标清单（相对仓根；文件或目录）。
+        skip_non_test_under: 这些目标目录下只扫测试文件（路径含测试目录标记），用于排除服务生产源码。
+        system_roots: 系统档宿主 / 基座模块根（相对仓根；测试替身 / 本地复位在此禁止）。
+        test_markers: 判定测试文件的路径标记（如 `/tests/`）。
+        banned_symbols: 旧装配 / 旧夹具 / 旧排障开关标识符（硬禁，零豁免）。
+        banned_imports: 旧辅助模块的点分导入路径（硬禁，零豁免）。
+        banned_env_names: 旧排障开关环境变量名（硬禁，零豁免）。
+        env_access_tokens: 环境访问调用 / 下标的点分特征（判环境变量名用）。
+        substitution_symbols: 系统档禁止的测试替身 / 本地全局复位符号（按方法级 / 模块边界判定）。
+        allow_files: 允许出现替身 / 复位符号的替身定义模块（旧装配符号仍硬禁）。
+        http_call_tokens: 判断方法是否发真实 HTTP 的点分调用特征。
+        exclude_parts: 剪枝目录名。
+    """
+
+    scan_targets: tuple[str, ...]
+    skip_non_test_under: tuple[str, ...] = ()
+    system_roots: tuple[str, ...] = ()
+    test_markers: tuple[str, ...] = ("/tests/",)
+    banned_symbols: tuple[str, ...] = ()
+    banned_imports: tuple[str, ...] = ()
+    banned_env_names: tuple[str, ...] = ()
+    env_access_tokens: tuple[str, ...] = ("environ", "getenv", "setenv", "delenv")
+    substitution_symbols: tuple[str, ...] = ()
+    allow_files: tuple[str, ...] = ()
+    http_call_tokens: tuple[str, ...] = ("self.http", "service_http")
+    exclude_parts: tuple[str, ...] = ("__pycache__", ".venv", "node_modules", ".git")
+
+
+@dataclass(frozen=True)
 class Config:
     """一份仓配置。
 
@@ -1099,6 +1132,7 @@ class Config:
     snowflake_ids_rules: SnowflakeIdsRules | None = None
     test_db_isolation_rules: TestDbIsolationRules | None = None
     test_premises_rules: TestPremisesRules | None = None
+    test_system_rules: TestSystemRules | None = None
     test_structure_rules: TestStructureRules | None = None
     system_fields_rules: SystemFieldsRules | None = None
     prototype_rules: PrototypeRules | None = None
@@ -2227,6 +2261,50 @@ def _parse_test_premises_rules(table: dict[str, Any], where: str) -> TestPremise
     )
 
 
+def _parse_test_system_rules(table: dict[str, Any], where: str) -> TestSystemRules:
+    """解析 `[rules.test_system]`。
+
+    Args:
+        table: 子表。
+        where: 位置描述。
+
+    Returns:
+        TestSystemRules: 规则。
+    """
+    _check_keys(
+        table,
+        (
+            "scan_targets",
+            "skip_non_test_under",
+            "system_roots",
+            "test_markers",
+            "banned_symbols",
+            "banned_imports",
+            "banned_env_names",
+            "env_access_tokens",
+            "substitution_symbols",
+            "allow_files",
+            "http_call_tokens",
+            "exclude_parts",
+        ),
+        where,
+    )
+    return TestSystemRules(
+        scan_targets=_strings(table, "scan_targets", where),
+        skip_non_test_under=_strings(table, "skip_non_test_under", where, ()),
+        system_roots=_strings(table, "system_roots", where, ()),
+        test_markers=_strings(table, "test_markers", where, ("/tests/",)),
+        banned_symbols=_strings(table, "banned_symbols", where, ()),
+        banned_imports=_strings(table, "banned_imports", where, ()),
+        banned_env_names=_strings(table, "banned_env_names", where, ()),
+        env_access_tokens=_strings(table, "env_access_tokens", where, ("environ", "getenv", "setenv", "delenv")),
+        substitution_symbols=_strings(table, "substitution_symbols", where, ()),
+        allow_files=_strings(table, "allow_files", where, ()),
+        http_call_tokens=_strings(table, "http_call_tokens", where, ("self.http", "service_http")),
+        exclude_parts=_strings(table, "exclude_parts", where, ("__pycache__", ".venv", "node_modules", ".git")),
+    )
+
+
 def _parse_test_structure_rules(table: dict[str, Any], where: str) -> TestStructureRules:
     """解析 `[rules.test_structure]`。
 
@@ -2462,6 +2540,7 @@ def parse(raw: dict[str, Any], path: Path) -> Config:
     snowflake_ids_rule_set: SnowflakeIdsRules | None = None
     test_db_isolation_rule_set: TestDbIsolationRules | None = None
     test_premises_rule_set: TestPremisesRules | None = None
+    test_system_rule_set: TestSystemRules | None = None
     test_structure_rule_set: TestStructureRules | None = None
     system_fields_rule_set: SystemFieldsRules | None = None
     prototype_rule_set: PrototypeRules | None = None
@@ -2480,6 +2559,7 @@ def parse(raw: dict[str, Any], path: Path) -> Config:
         "snowflake_ids",
         "test_db_isolation",
         "test_premises",
+        "test_system",
         "test_structure",
         "system_fields",
         "prototype",
@@ -2518,6 +2598,10 @@ def parse(raw: dict[str, Any], path: Path) -> Config:
     if "test_premises" in rules:
         test_premises_rule_set = _parse_test_premises_rules(
             _table(rules, "test_premises", "rules.test_premises"), "rules.test_premises"
+        )
+    if "test_system" in rules:
+        test_system_rule_set = _parse_test_system_rules(
+            _table(rules, "test_system", "rules.test_system"), "rules.test_system"
         )
     if "test_structure" in rules:
         test_structure_rule_set = _parse_test_structure_rules(
@@ -2704,6 +2788,7 @@ def parse(raw: dict[str, Any], path: Path) -> Config:
         snowflake_ids_rules=snowflake_ids_rule_set,
         test_db_isolation_rules=test_db_isolation_rule_set,
         test_premises_rules=test_premises_rule_set,
+        test_system_rules=test_system_rule_set,
         test_structure_rules=test_structure_rule_set,
         system_fields_rules=system_fields_rule_set,
         prototype_rules=prototype_rule_set,

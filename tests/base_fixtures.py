@@ -64,6 +64,20 @@ base_modules = ["support/shared.py"]
 scan_targets = ["src", "svc"]
 baseline = "premises_baseline.json"
 
+[rules.test_system]
+scan_targets = ["src", "svc"]
+skip_non_test_under = ["svc"]
+system_roots = ["support"]
+test_markers = ["/tests/"]
+banned_symbols = ["assembled_system"]
+banned_imports = ["tests_support.app_state"]
+banned_env_names = ["BMS_TEST_ASSEMBLED"]
+env_access_tokens = ["environ", "getenv", "setenv", "delenv"]
+substitution_symbols = ["FakeTenantSource"]
+allow_files = ["support/component_app.py"]
+http_call_tokens = ["self.http", "service_http"]
+exclude_parts = ["__pycache__", ".venv"]
+
 [rules.system_fields]
 table_dir = "docs/表"
 row_form_key = "form_key"

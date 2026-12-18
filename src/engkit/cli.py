@@ -195,6 +195,7 @@ def _build_parser() -> argparse.ArgumentParser:
         ("snowflake-ids", "雪花 ID（模型列 / 契约字段）静态护栏"),
         ("test-db-isolation", "测试库隔离（自建库 / 裸 int ID / 清理他人数据）静态护栏"),
         ("test-premises", "测试状态前提（空库前提 / 逐例重装 / 独占库分类 / 全局状态锁）静态护栏"),
+        ("test-system", "测试运行模型边界（旧装配 / 系统档替身 / 本地全局复位）静态护栏"),
         ("test-structure", "测试结构（继承链 / 夹具边界 / 生命周期与驱动唯一）静态护栏"),
         ("system-fields", "系统字段（form_key / data_source_key）"),
         ("prototype-review", "界面「实现 ↔ 原型」对照"),
@@ -214,6 +215,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "snowflake-ids",
             "test-db-isolation",
             "test-premises",
+            "test-system",
             "test-structure",
             "system-fields",
             "prototype-review",
@@ -242,6 +244,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "snowflake-ids",
             "test-db-isolation",
             "test-premises",
+            "test-system",
             "test-structure",
             "product-literals",
         ):
@@ -977,6 +980,14 @@ def _cmd_base(args: argparse.Namespace) -> int:
             files_from=str(args.files_from),
             list_own_db=bool(args.list_own_db),
             update_baseline=bool(args.update_baseline),
+        )
+    if name == "test-system":
+        from .base import test_system
+
+        return test_system.run(
+            cfg,
+            as_self_test=bool(args.self_test),
+            files_from=str(args.files_from),
         )
     if name == "test-structure":
         from .base import test_structure
