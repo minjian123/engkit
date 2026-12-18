@@ -67,6 +67,56 @@ def test_data_files_ignores_non_numeric_siblings(tmp_path: Path) -> None:
     assert backup.exists()
 
 
+def test_data_files_recognizes_pytest_and_service_shards(tmp_path: Path) -> None:
+    """分片枚举同时识别 pytest 纯数字与 `svc<纯数字>`，非法服务形态一律忽略。"""
+    base = tmp_path / ".coverage"
+    _make_data(base, tmp_path)
+    numeric = _make_data(base, tmp_path, suffix="123")
+    service = _make_data(base, tmp_path, suffix="svc456")
+    for name in (".coverage.svc", ".coverage.svc²", ".coverage.svcx", ".coverage.svc12a", ".coverage.12x"):
+        (tmp_path / name).write_text("", encoding="utf-8")
+    (tmp_path / ".coverage.svc777").mkdir()
+    assert coverage.data_files(base) == (base, numeric, service)
+
+
+def test_cleanup_keeps_service_shards_and_dedicated_cleanup_removes_them(tmp_path: Path) -> None:
+    """普通清理只删基址 / pytest 分片 / 历史 json；专项清理才删仍存活的服务分片。"""
+    base = tmp_path / ".coverage"
+    legacy = tmp_path / ".coverage.json"
+    legacy.write_text("{}", encoding="utf-8")
+    _make_data(base, tmp_path)
+    numeric = _make_data(base, tmp_path, suffix="123")
+    service = _make_data(base, tmp_path, suffix="svc456")
+    coverage.cleanup(base)
+    assert not base.exists()
+    assert not numeric.exists()
+    assert not legacy.exists()
+    assert service.exists()
+    coverage.cleanup_service_shards(base)
+    assert not service.exists()
+    assert coverage.data_files(base) == ()
+
+
+def test_combine_service_shard_only_and_gate(tmp_path: Path) -> None:
+    """仅服务分片（无 pytest 任何分片）也能合并并参与门禁判定。"""
+    root = tmp_path / "repo"
+    base = root / ".coverage"
+    _make_module_data(base, root, "src/pkg/service_only.py", suffix="svc789")
+    assert coverage.combine(base) == 1
+    payload = coverage.export_json(base, root / "out.json")
+    assert any(str(path).endswith("service_only.py") for path in payload["files"])
+    assert coverage.check(base, root / "report.json", ("pkg.service_only",)) == 0
+
+
+def test_combine_mixed_pytest_and_service_shards(tmp_path: Path) -> None:
+    """混合分片（基址 + pytest 纯数字 + 服务 svc）全部参与合并计数。"""
+    base = tmp_path / ".coverage"
+    _make_data(base, tmp_path)
+    _make_data(base, tmp_path, suffix="123")
+    _make_data(base, tmp_path, suffix="svc456")
+    assert coverage.combine(base) == 3
+
+
 def test_report_path_isolated_from_shards(tmp_path: Path) -> None:
     """报告落在 `report.json`：不进入 `<data-file>.*` 分片命名空间。"""
     base = tmp_path / "cache" / ".coverage"

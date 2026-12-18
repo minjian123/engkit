@@ -1,8 +1,13 @@
 """覆盖率门禁（`engkit coverage`）：合并并行采集数据、导出 JSON 并判定「行 + 分支」。
 
-采集侧由各仓的 pytest 插件（在**被测模块导入前**启动采集）按 pid 各落一份
-`<data-file>.<pid>`；本模块负责合并、导出与判定。门禁口径：默认 100%（行 + 分支），
-低于 100 时按合并百分比判定。
+采集侧有两类分片：
+
+- pytest 插件（在**被测模块导入前**启动采集）落 `<data-file>.<纯数字>`；
+- 测试宿主启动的服务进程（同样在导入服务模块前启动采集）落 `<data-file>.svc<pid>`。
+
+本模块负责合并全部 pytest 与服务分片、导出与判定。门禁口径：默认 100%（行 + 分支），
+低于 100 时按合并百分比判定。清理口径分两步：`cleanup()` 只清 pytest 分片（长期运行的服务
+分片误删不得），`cleanup_service_shards()` 由宿主在全局初始化前单独清一次旧服务分片。
 """
 
 from __future__ import annotations
@@ -126,11 +131,62 @@ class Totals:
         return self.files > 0 and self.missing_lines == 0 and self.partial_branches == 0
 
 
-def data_files(data_file: Path) -> tuple[Path, ...]:
-    """列出待合并的采集文件（`<data-file>` 与 `<data-file>.<pid>` 分片）。
+def _candidate_shards(data_file: Path) -> tuple[Path, ...]:
+    """列出 `<data-file>.*` 命名空间下真实存在的候选文件（按名称排序）。
 
-    只认**纯数字后缀**的分片（采集插件按进程号落盘），同目录的其它同名文件
-    （如门禁报告 `report.json` 的历史命名 `<data-file>.json`）不参与合并。
+    Args:
+        data_file: 数据文件基址。
+
+    Returns:
+        tuple[Path, ...]: 候选文件（仅为文件，目录不参与）。
+    """
+    return tuple(path for path in sorted(data_file.parent.glob(f"{data_file.name}.*")) if path.is_file())
+
+
+def _pytest_shards(data_file: Path) -> tuple[Path, ...]:
+    """列出 pytest 采集的纯数字后缀分片（`<data-file>.<纯数字>`）。
+
+    Args:
+        data_file: 数据文件基址。
+
+    Returns:
+        tuple[Path, ...]: pytest 分片（按名称排序）。
+    """
+    prefix = f"{data_file.name}."
+    return tuple(
+        path
+        for path in _candidate_shards(data_file)
+        if (suffix := path.name.removeprefix(prefix)).isascii() and suffix.isdigit()
+    )
+
+
+def _service_shards(data_file: Path) -> tuple[Path, ...]:
+    """列出服务进程采集的 `svc` + 纯数字后缀分片（`<data-file>.svc<pid>`）。
+
+    Args:
+        data_file: 数据文件基址。
+
+    Returns:
+        tuple[Path, ...]: 服务分片（按名称排序）。
+    """
+    prefix = f"{data_file.name}."
+    shards: list[Path] = []
+    for path in _candidate_shards(data_file):
+        suffix = path.name.removeprefix(prefix)
+        if not suffix.startswith("svc"):
+            continue
+        number = suffix.removeprefix("svc")
+        if number.isascii() and number.isdigit():
+            shards.append(path)
+    return tuple(shards)
+
+
+def data_files(data_file: Path) -> tuple[Path, ...]:
+    """列出待合并的采集文件（基址、pytest 纯数字分片与服务 `svc` 分片）。
+
+    只认两类分片：`<data-file>.<ASCII 纯数字>`（pytest 插件按进程号 + 纳秒时间戳落盘）
+    与 `<data-file>.svc<ASCII 纯数字>`（服务进程包装器按进程号落盘）；同目录的其它同名
+    文件（如门禁报告 `report.json` 的历史命名 `<data-file>.json`、非数字后缀）不参与合并。
 
     Args:
         data_file: 数据文件基址。
@@ -138,14 +194,9 @@ def data_files(data_file: Path) -> tuple[Path, ...]:
     Returns:
         tuple[Path, ...]: 存在的采集文件（基址在前，分片按名称排序）。
     """
-    prefix = f"{data_file.name}."
-    shards = tuple(
-        path
-        for path in sorted(data_file.parent.glob(f"{data_file.name}.*"))
-        if path.is_file() and (suffix := path.name.removeprefix(prefix)).isascii() and suffix.isdigit()
-    )
     base = (data_file,) if data_file.is_file() else ()
-    return (*base, *shards)
+    shards = (*_pytest_shards(data_file), *_service_shards(data_file))
+    return (*base, *sorted(shards))
 
 
 def report_path(data_file: Path) -> Path:
@@ -161,16 +212,32 @@ def report_path(data_file: Path) -> Path:
 
 
 def cleanup(data_file: Path) -> None:
-    """清理上一轮的采集文件。
+    """清理上一轮的 pytest 采集文件（**不动服务分片**）。
 
-    同时删除历史命名 `<data-file>.json` 的报告残留：该名字落在分片通配命名空间内，
-    留着会让 `coverage` 库合并时报警。
+    只删除基址、pytest 纯数字分片与历史命名 `<data-file>.json` 的报告残留；服务进程的
+    `<data-file>.svc<pid>` 分片由宿主通过 `cleanup_service_shards()` 在全局初始化前单独清理，
+    以免每轮批次清理误删长期运行服务进程的采集数据。
 
     Args:
         data_file: 数据文件基址。
     """
     legacy = data_file.parent / f"{data_file.name}.json"
-    for path in (*data_files(data_file), legacy):
+    base = (data_file,) if data_file.is_file() else ()
+    for path in (*base, *_pytest_shards(data_file), legacy):
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
+def cleanup_service_shards(data_file: Path) -> None:
+    """清理上一轮残留的服务进程采集分片（只认 `svc` + ASCII 纯数字后缀）。
+
+    由测试宿主 `start` 在全局初始化前调用一次；普通每轮清理必须用 `cleanup()`，不得调用本函数，
+    否则会误删仍在运行的服务进程采集数据。
+
+    Args:
+        data_file: 数据文件基址。
+    """
+    for path in _service_shards(data_file):
         with contextlib.suppress(OSError):
             path.unlink()
 
