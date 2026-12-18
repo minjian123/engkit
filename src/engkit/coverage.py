@@ -273,7 +273,7 @@ def _coverage_module() -> Any:
 
 
 def combine(data_file: Path) -> int:
-    """合并并行 worker 的采集文件。
+    """合并并行 worker 的采集文件（保留源分片，供多轮门禁与停止前刷盘复用）。
 
     Args:
         data_file: 数据文件基址。
@@ -286,7 +286,7 @@ def combine(data_file: Path) -> int:
     if not collected:
         return 0
     instance = _coverage_module().Coverage(data_file=str(data_file))
-    instance.combine()
+    instance.combine(keep=True)
     instance.save()
     return len(collected)
 

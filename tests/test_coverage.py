@@ -109,12 +109,16 @@ def test_combine_service_shard_only_and_gate(tmp_path: Path) -> None:
 
 
 def test_combine_mixed_pytest_and_service_shards(tmp_path: Path) -> None:
-    """混合分片（基址 + pytest 纯数字 + 服务 svc）全部参与合并计数。"""
+    """混合分片（基址 + pytest 纯数字 + 服务 svc）全部参与合并计数，且源分片保留。"""
     base = tmp_path / ".coverage"
     _make_data(base, tmp_path)
     _make_data(base, tmp_path, suffix="123")
     _make_data(base, tmp_path, suffix="svc456")
     assert coverage.combine(base) == 3
+    assert base.is_file()
+    assert (tmp_path / ".coverage.123").is_file()
+    assert (tmp_path / ".coverage.svc456").is_file()
+    assert coverage.data_files(base) == (base, tmp_path / ".coverage.123", tmp_path / ".coverage.svc456")
 
 
 def test_report_path_isolated_from_shards(tmp_path: Path) -> None:
